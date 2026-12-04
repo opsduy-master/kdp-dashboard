@@ -992,8 +992,14 @@ function renderDriveInfo() {
       : x.notFound ? `keine <code>${prefix}</code> im Ordner` : 'noch nichts importiert'),
     x.error ? `<span class="error">⚠ ${esc(x.error)}</span>` : '',
   ].filter(Boolean).join('<br>')
+  const salesFiles = d.sales?.files?.length > 1
+    ? `<span class="muted">${d.sales.files.length} KDP-Berichte der letzten 7 Tage berücksichtigt (z. B. je KDP-Konto einer).</span>`
+    : d.sales?.needsMultiScript
+      ? `<span class="muted">Hinweis: Es wird nur der zuletzt abgelegte KDP-Bericht gelesen. Für mehrere KDP-Konten Apps Script Version ${d.sales.needsMultiScript} bereitstellen (Code aus dem Repo, bestehende Bereitstellung bearbeiten → „Neue Version“).</span>`
+      : ''
   $('#drive-info').innerHTML = [
     line(d.sales, 'KDP-Bericht', 'KDP_Dashboard*.xlsx'),
+    salesFiles,
     line(d.ads, 'Werbebericht', 'Sponsored_Products*.xlsx'),
     d.adsUs?.needsScript
       ? `<strong>Werbebericht USA:</strong> <span class="muted">Apps Script Version ${d.adsUs.needsScript} nötig (Code aus dem Repo einfügen, neue Version bereitstellen).</span>`

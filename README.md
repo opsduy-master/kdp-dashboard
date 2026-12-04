@@ -97,6 +97,9 @@ in der TACoS-Kachel an. Ein erneuter Import des Zeitraums ersetzt die Schätzung
   bereitstellen. Hochladen über **⇪ KDP-Report** geht auch ohne.
   US-Kampagnen erscheinen als „… [US]“ (aus der Spalte „Land der Kampagne“) und werden nur US-Büchern vorgeschlagen.
 - Mit einem Scraping-Dienst laufen amazon.com-Abrufe automatisch über US-IPs.
+- **Mehrere KDP-Konten:** Liegen pro Tag mehrere `KDP_Dashboard-*.xlsx` im Ordner (z. B. ein Bericht je KDP-Konto), liest das
+  Dashboard ab Apps Script **Version 6** alle Berichte der letzten 7 Tage und führt sie zusammen. Mit älteren Versionen wird nur die
+  zuletzt abgelegte Datei gelesen, der andere Bericht fehlt dann.
 
 ## Wenn Amazon blockiert (HTTP 503 / Captcha)
 
