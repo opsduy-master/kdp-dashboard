@@ -12,7 +12,10 @@ const FOLDER_ID = '1QqhLbM0RAVXXT2pcFqCNRViYkGVZEeRA'
 // Erlaubte Dateiarten (Parameter „prefix“), die erste ist der Standard
 const PREFIXES = ['KDP_Dashboard', 'Sponsored_Products', 'US_Sponsored_Products']
 const TOKEN = 'HIER-EIN-LANGES-GEHEIMNIS-EINTRAGEN'
-const SCRIPT_VERSION = 5
+const SCRIPT_VERSION = 6
+// Mehrere KDP-Berichte (z. B. zwei KDP-Konten): so viele Tage zurück und höchstens so viele Dateien
+const MULTI_DAYS = 7
+const MULTI_MAX = 12
 
 function doGet(e) {
   const params = (e && e.parameter) || {}
@@ -34,6 +37,7 @@ function doGet(e) {
   }
 
   const prefix = PREFIXES.indexOf(params.prefix) >= 0 ? params.prefix : PREFIXES[0]
+  if (params.multi === '1') return json(multi(prefix, params.seen))
   const files = DriveApp.getFolderById(FOLDER_ID).getFiles()
   let latest = null
   while (files.hasNext()) {
@@ -50,6 +54,30 @@ function doGet(e) {
     return json(Object.assign({ unchanged: true }, meta))
   }
   return json(Object.assign({ data: Utilities.base64Encode(latest.getBlob().getBytes()) }, meta))
+}
+
+/**
+ * Ab Version 6: alle passenden Dateien der letzten MULTI_DAYS Tage (neueste zuerst), z. B. je ein KDP-Bericht pro KDP-Konto.
+ * „seen“ = kommagetrennte Liste „id@modifiedTime“ schon importierter Dateien → für diese nur Metadaten.
+ */
+function multi(prefix, seenParam) {
+  const seen = String(seenParam || '').split(',').filter(Boolean)
+  const cutoff = new Date(Date.now() - MULTI_DAYS * 86400000)
+  const found = []
+  const files = DriveApp.getFolderById(FOLDER_ID).getFiles()
+  while (files.hasNext()) {
+    const f = files.next()
+    if (!matches(f.getName(), prefix) || f.isTrashed() || f.getLastUpdated() < cutoff) continue
+    found.push(f)
+  }
+  found.sort(function (a, b) { return b.getLastUpdated() - a.getLastUpdated() })
+  const out = found.slice(0, MULTI_MAX).map(function (f) {
+    const meta = { id: f.getId(), name: f.getName(), modifiedTime: f.getLastUpdated().toISOString() }
+    if (seen.indexOf(meta.id + '@' + meta.modifiedTime) >= 0) return Object.assign({ unchanged: true }, meta)
+    return Object.assign({ data: Utilities.base64Encode(f.getBlob().getBytes()) }, meta)
+  })
+  if (!out.length) return { notFound: true, multi: true, prefix, scriptVersion: SCRIPT_VERSION, error: `Keine ${prefix}*.xlsx der letzten ${MULTI_DAYS} Tage im Ordner gefunden` }
+  return { multi: true, files: out, prefix, scriptVersion: SCRIPT_VERSION }
 }
 
 // US-Werbeberichte: „US_Sponsored_Products…“ oder „Sponsored_Products…_US.csv/.xlsx“

@@ -5,7 +5,9 @@ import { getAds, getJSON, getSales, saveAds, saveSales, setJSON } from './store.
 
 /** Welche Dateien aus dem Drive-Ordner importiert werden. */
 const KINDS = {
-  sales: { prefix: 'KDP_Dashboard', stateKey: 'drive-import', label: 'KDP-Bericht', parse: parseKdpWorkbook, get: getSales, save: saveSales, merge: mergeSales },
+  // multi: alle KDP-Berichte der letzten Tage holen (ab Apps Script Version 6), weil es pro KDP-Konto einen eigenen Bericht gibt
+  // (z. B. JuniorDoku DE in einem Konto, die US-Ausgaben in einem anderen). Sonst gewinnt nur die zuletzt abgelegte Datei.
+  sales: { prefix: 'KDP_Dashboard', stateKey: 'drive-import', label: 'KDP-Bericht', parse: parseKdpWorkbook, get: getSales, save: saveSales, merge: mergeSales, multi: true, multiScript: 6 },
   ads: { prefix: 'Sponsored_Products', stateKey: 'drive-import-ads', label: 'Werbebericht', parse: parseAdsWorkbook, get: getAds, save: saveAds, merge: mergeAds },
   // Werbebericht aus der US-Werbekonsole (amazon.com): Datei in Drive mit „US_“ vor dem Namen ablegen.
   // optional: fehlt die Datei oder ist das Apps Script älter als Version 4, gilt das nicht als Fehler.
@@ -54,6 +56,10 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
   const url = new URL(process.env.DRIVE_SCRIPT_URL.trim())
   url.searchParams.set('token', (process.env.DRIVE_SCRIPT_TOKEN || '').trim())
   url.searchParams.set('prefix', k.prefix)
+  if (k.multi) {
+    url.searchParams.set('multi', '1')
+    if (!force && state.seen?.length) url.searchParams.set('seen', state.seen.join(','))
+  }
   if (!force && state.modifiedTime) {
     url.searchParams.set('since', state.modifiedTime)
     url.searchParams.set('id', state.fileId || '')
@@ -72,6 +78,7 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
       await setJSON(k.stateKey, next)
       return { configured: true, kind, notFound: true, ...next }
     }
+    if (k.multi && body.multi && Array.isArray(body.files)) return await importMulti(k, kind, body, state, checkedAt)
     if (body.notFound) {
       const next = { ...state, checkedAt, error: null, notFound: true, needsScript: null }
       await setJSON(k.stateKey, next)
@@ -102,6 +109,8 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
     const next = {
       fileId: body.id, name: body.name, modifiedTime: body.modifiedTime,
       importedAt: checkedAt, checkedAt, rows: rows.length, added, replaced, sheetsUsed, error: null, notFound: false, needsScript: null,
+      // Altes Apps Script liefert nur die neueste Datei → bei zwei KDP-Konten fehlt der Bericht, der früher abgelegt wurde
+      ...(k.multi ? { needsMultiScript: k.multiScript } : {}),
     }
     await setJSON(k.stateKey, next)
     return { configured: true, kind, imported: true, ...next }
@@ -110,6 +119,58 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
     await setJSON(k.stateKey, { ...state, checkedAt, error: msg })
     return { configured: true, kind, error: msg, ...state }
   }
+}
+
+/**
+ * Mehrere Dateien auf einmal (Apps Script ab Version 6): jede neue bzw. geänderte Datei importieren, älteste zuerst,
+ * damit bei gleichen Zeilen (Tag, ASIN, Marktplatz, Format) die neueste Datei gewinnt.
+ */
+export async function importMulti(k, kind, body, state, checkedAt, { saveState = setJSON } = {}) {
+  const files = [...body.files].sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)))
+  const fresh = files.filter((f) => f.data)
+  const latest = files.at(-1)
+  const seen = files.map((f) => `${f.id}@${f.modifiedTime}`)
+  const base = {
+    fileId: latest.id, name: latest.name, modifiedTime: latest.modifiedTime, checkedAt, error: null, notFound: false,
+    needsScript: null, needsMultiScript: null, seen, files: files.map(({ id, name, modifiedTime }) => ({ id, name, modifiedTime })),
+  }
+  if (!fresh.length) {
+    const next = { ...state, ...base }
+    await saveState(k.stateKey, next)
+    return { configured: true, kind, unchanged: true, ...next }
+  }
+  let existing = await k.get()
+  let added = 0
+  let replaced = 0
+  let rowsTotal = 0
+  const sheetsUsed = new Set()
+  const errors = []
+  const importedNames = []
+  for (const f of fresh) {
+    const { rows, sheetsUsed: used, headers } = k.parse(readSheets(Buffer.from(f.data, 'base64'), f.name))
+    if (!rows.length) {
+      // Leere Berichte (z. B. Konto ohne Verkäufe) sind kein Fehler; nur unbekannte Formate melden
+      if (!used?.length) {
+        const cols = (headers?.[0] || []).slice(0, 14).join(', ')
+        errors.push(`${f.name}: keine Daten erkannt${cols ? ` – unbekanntes Spaltenformat (${cols} …)` : ''}`)
+      }
+      continue
+    }
+    const r = k.merge(existing, rows)
+    existing = r.rows
+    added += r.added
+    replaced += r.replaced
+    rowsTotal += rows.length
+    for (const s of used || []) sheetsUsed.add(s)
+    importedNames.push(f.name)
+  }
+  if (importedNames.length) await k.save(existing)
+  const next = {
+    ...base, importedAt: checkedAt, rows: rowsTotal, added, replaced, sheetsUsed: [...sheetsUsed], importedFiles: importedNames,
+    error: errors.length ? errors.join(' · ') : null,
+  }
+  await saveState(k.stateKey, next)
+  return { configured: true, kind, imported: true, ...next, name: importedNames.length > 1 ? `${importedNames.length} Dateien` : importedNames[0] || latest.name }
 }
 
 /** KDP-Bericht und Werbeberichte (DE und USA) parallel abholen. */
