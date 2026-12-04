@@ -5,9 +5,10 @@ import { getAds, getJSON, getSales, saveAds, saveSales, setJSON } from './store.
 
 /** Welche Dateien aus dem Drive-Ordner importiert werden. */
 const KINDS = {
-  // multi: alle KDP-Berichte der letzten Tage holen (ab Apps Script Version 6), weil es pro KDP-Konto einen eigenen Bericht gibt
+  // multi: alle KDP-Berichte der letzten Tage holen (ab Apps Script Version 7), weil es pro KDP-Konto einen eigenen Bericht gibt
   // (z. B. JuniorDoku DE in einem Konto, die US-Ausgaben in einem anderen). Sonst gewinnt nur die zuletzt abgelegte Datei.
-  sales: { prefix: 'KDP_Dashboard', stateKey: 'drive-import', label: 'KDP-Bericht', parse: parseKdpWorkbook, get: getSales, save: saveSales, merge: mergeSales, multi: true, multiScript: 6 },
+  // Erst die Liste, dann jede Datei einzeln (alles auf einmal dauerte zu lange).
+  sales: { prefix: 'KDP_Dashboard', stateKey: 'drive-import', label: 'KDP-Bericht', parse: parseKdpWorkbook, get: getSales, save: saveSales, merge: mergeSales, multi: true, multiScript: 7 },
   ads: { prefix: 'Sponsored_Products', stateKey: 'drive-import-ads', label: 'Werbebericht', parse: parseAdsWorkbook, get: getAds, save: saveAds, merge: mergeAds },
   // Werbebericht aus der US-Werbekonsole (amazon.com): Datei in Drive mit „US_“ vor dem Namen ablegen.
   // optional: fehlt die Datei oder ist das Apps Script älter als Version 4, gilt das nicht als Fehler.
@@ -56,10 +57,8 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
   const url = new URL(process.env.DRIVE_SCRIPT_URL.trim())
   url.searchParams.set('token', (process.env.DRIVE_SCRIPT_TOKEN || '').trim())
   url.searchParams.set('prefix', k.prefix)
-  if (k.multi) {
-    url.searchParams.set('multi', '1')
-    if (!force && state.seen?.length) url.searchParams.set('seen', state.seen.join(','))
-  }
+  const started = Date.now()
+  if (k.multi) url.searchParams.set('list', '1')
   if (!force && state.modifiedTime) {
     url.searchParams.set('since', state.modifiedTime)
     url.searchParams.set('id', state.fileId || '')
@@ -78,7 +77,16 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
       await setJSON(k.stateKey, next)
       return { configured: true, kind, notFound: true, ...next }
     }
-    if (k.multi && body.multi && Array.isArray(body.files)) return await importMulti(k, kind, body, state, checkedAt)
+    if (k.multi && body.list && Array.isArray(body.files)) {
+      const fetchFile = async (fileId, ms) => {
+        const u = new URL(url)
+        for (const p of ['list', 'since', 'id']) u.searchParams.delete(p)
+        u.searchParams.set('fileId', fileId)
+        const r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.max(500, ms)) })
+        try { return JSON.parse(await r.text()) } catch { throw new Error(`Apps Script antwortet nicht mit JSON (HTTP ${r.status})`) }
+      }
+      return await importList(k, kind, body, state, checkedAt, { fetchFile, deadline: started + timeoutMs, force })
+    }
     if (body.notFound) {
       const next = { ...state, checkedAt, error: null, notFound: true, needsScript: null }
       await setJSON(k.stateKey, next)
@@ -117,60 +125,83 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
   } catch (err) {
     const msg = err?.name === 'TimeoutError' ? 'Google Drive: Zeitüberschreitung' : String(err?.message || err)
     await setJSON(k.stateKey, { ...state, checkedAt, error: msg })
-    return { configured: true, kind, error: msg, ...state }
+    // Fehler nach dem Status, sonst überschreibt ein altes „error: null“ die Meldung
+    return { configured: true, kind, ...state, error: msg }
   }
 }
 
+const fileKey = (f) => `${f.id}@${f.modifiedTime}`
+
 /**
- * Mehrere Dateien auf einmal (Apps Script ab Version 6): jede neue bzw. geänderte Datei importieren, älteste zuerst,
- * damit bei gleichen Zeilen (Tag, ASIN, Marktplatz, Format) die neueste Datei gewinnt.
+ * Mehrere Dateien (Apps Script ab Version 7): Liste kommt zuerst, dann wird jede neue bzw. geänderte Datei einzeln geholt,
+ * älteste zuerst, damit bei gleichen Zeilen (Tag, ASIN, Marktplatz, Format) die neueste Datei gewinnt.
+ * Reicht die Zeit nicht für alle, bleiben die übrigen als „pending“ für den nächsten Lauf.
  */
-export async function importMulti(k, kind, body, state, checkedAt, { saveState = setJSON } = {}) {
-  const files = [...body.files].sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)))
-  const fresh = files.filter((f) => f.data)
-  const latest = files.at(-1)
-  const seen = files.map((f) => `${f.id}@${f.modifiedTime}`)
-  const base = {
-    fileId: latest.id, name: latest.name, modifiedTime: latest.modifiedTime, checkedAt, error: null, notFound: false,
-    needsScript: null, needsMultiScript: null, seen, files: files.map(({ id, name, modifiedTime }) => ({ id, name, modifiedTime })),
-  }
-  if (!fresh.length) {
-    const next = { ...state, ...base }
+export async function importList(k, kind, body, state, checkedAt, { fetchFile, deadline, force = false, saveState = setJSON }) {
+  const listed = [...body.files].sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)))
+  if (!listed.length) {
+    const next = { ...state, checkedAt, error: null, notFound: true, needsScript: null, needsMultiScript: null, pending: 0 }
     await saveState(k.stateKey, next)
-    return { configured: true, kind, unchanged: true, ...next }
+    return { configured: true, kind, notFound: true, ...next }
   }
-  let existing = await k.get()
+  const seen = new Set(force ? [] : state.seen || [])
+  const todo = listed.filter((f) => !seen.has(fileKey(f)))
+  let existing = null
   let added = 0
   let replaced = 0
   let rowsTotal = 0
   const sheetsUsed = new Set()
   const errors = []
-  const importedNames = []
-  for (const f of fresh) {
-    const { rows, sheetsUsed: used, headers } = k.parse(readSheets(Buffer.from(f.data, 'base64'), f.name))
-    if (!rows.length) {
-      // Leere Berichte (z. B. Konto ohne Verkäufe) sind kein Fehler; nur unbekannte Formate melden
-      if (!used?.length) {
-        const cols = (headers?.[0] || []).slice(0, 14).join(', ')
-        errors.push(`${f.name}: keine Daten erkannt${cols ? ` – unbekanntes Spaltenformat (${cols} …)` : ''}`)
-      }
+  const importedFiles = []
+  for (const f of todo) {
+    const left = deadline - Date.now()
+    if (left < 1500) break
+    let file
+    try {
+      file = await fetchFile(f.id, left - 300)
+    } catch (err) {
+      errors.push(`${f.name}: ${err?.name === 'TimeoutError' ? 'Zeitüberschreitung' : String(err?.message || err)}`)
+      break
+    }
+    if (file.error || !file.data) {
+      errors.push(`${f.name}: ${file.error || 'keine Daten'}`)
+      seen.add(fileKey(f))
       continue
     }
-    const r = k.merge(existing, rows)
-    existing = r.rows
-    added += r.added
-    replaced += r.replaced
-    rowsTotal += rows.length
-    for (const s of used || []) sheetsUsed.add(s)
-    importedNames.push(f.name)
+    const { rows, sheetsUsed: used, headers } = k.parse(readSheets(Buffer.from(file.data, 'base64'), f.name))
+    if (rows.length) {
+      existing ??= await k.get()
+      const r = k.merge(existing, rows)
+      existing = r.rows
+      added += r.added
+      replaced += r.replaced
+      rowsTotal += rows.length
+      for (const x of used || []) sheetsUsed.add(x)
+    } else if (!used?.length) {
+      // Leere Berichte (Konto ohne Verkäufe) sind kein Fehler; nur unbekannte Formate melden
+      const cols = (headers?.[0] || []).slice(0, 14).join(', ')
+      errors.push(`${f.name}: keine Daten erkannt${cols ? ` – unbekanntes Spaltenformat (${cols} …)` : ''}`)
+    }
+    seen.add(fileKey(f))
+    importedFiles.push(f.name)
   }
-  if (importedNames.length) await k.save(existing)
+  if (existing) await k.save(existing)
+  const listedKeys = new Set(listed.map(fileKey))
+  const pending = listed.filter((f) => !seen.has(fileKey(f))).length
+  const latest = listed.at(-1)
   const next = {
-    ...base, importedAt: checkedAt, rows: rowsTotal, added, replaced, sheetsUsed: [...sheetsUsed], importedFiles: importedNames,
+    ...state,
+    fileId: latest.id, name: latest.name, modifiedTime: latest.modifiedTime, checkedAt, notFound: false,
+    needsScript: null, needsMultiScript: null, pending,
+    seen: [...seen].filter((x) => listedKeys.has(x)),
+    files: listed.map(({ id, name, modifiedTime }) => ({ id, name, modifiedTime })),
     error: errors.length ? errors.join(' · ') : null,
+    ...(importedFiles.length ? { importedAt: checkedAt, rows: rowsTotal, added, replaced, sheetsUsed: [...sheetsUsed], importedFiles } : {}),
   }
   await saveState(k.stateKey, next)
-  return { configured: true, kind, imported: true, ...next, name: importedNames.length > 1 ? `${importedNames.length} Dateien` : importedNames[0] || latest.name }
+  if (!importedFiles.length && !errors.length) return { configured: true, kind, unchanged: true, ...next }
+  const name = importedFiles.length > 1 ? `${importedFiles.length} Dateien` : importedFiles[0] || latest.name
+  return { configured: true, kind, imported: importedFiles.length > 0, ...next, added, replaced, name }
 }
 
 /** KDP-Bericht und Werbeberichte (DE und USA) parallel abholen. */

@@ -11,7 +11,8 @@ export default async () => {
   // Stündlich prüfen, ob in Google Drive ein neuer KDP- oder Werbebericht liegt (lädt nur bei Änderung herunter)
   if (driveConfigured()) {
     const { sales } = await getDriveState()
-    if (!sales.checkedAt || start - Date.parse(sales.checkedAt) >= DRIVE_CHECK_EVERY_MS) {
+    // Liegen noch KDP-Berichte aus dem letzten Lauf an (pending), gleich weitermachen
+    if (!sales.checkedAt || sales.pending > 0 || start - Date.parse(sales.checkedAt) >= DRIVE_CHECK_EVERY_MS) {
       const r = await importAllFromDrive({ timeoutMs: 8000 })
       for (const x of [r.sales, r.ads, r.adsUs]) {
         console.log(`Drive-Import (${x.kind}):`, x.error || (x.notFound ? 'keine Datei' : x.unchanged ? 'unverändert' : `${x.name}: ${x.added} neu, ${x.replaced} aktualisiert`))

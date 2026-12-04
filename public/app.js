@@ -756,8 +756,10 @@ function driveResultText(r) {
   if (r.error && !r.sales) return `⚠ ${r.error}`
   const one = (x, label) => {
     if (!x) return ''
-    if (x.error) return `⚠ ${label}: ${x.error.replace(/^Google Drive: /, '')}`
-    if (x.imported) return `✓ ${label} „${x.name}“ importiert (${fmtNum(x.added)} neu, ${fmtNum(x.replaced)} aktualisiert).`
+    const more = x.pending > 0 ? ` Noch ${x.pending} Datei(en) offen – kommen beim nächsten Aktualisieren.` : ''
+    if (x.error && x.imported) return `✓ ${label} „${x.name}“ importiert (${fmtNum(x.added)} neu, ${fmtNum(x.replaced)} aktualisiert). ⚠ ${x.error}${more}`
+    if (x.error) return `⚠ ${label}: ${x.error.replace(/^Google Drive: /, '')}${more}`
+    if (x.imported) return `✓ ${label} „${x.name}“ importiert (${fmtNum(x.added)} neu, ${fmtNum(x.replaced)} aktualisiert).${more}`
     if (x.unchanged) return `${label} unverändert.`
     return ''
   }
@@ -993,7 +995,7 @@ function renderDriveInfo() {
     x.error ? `<span class="error">⚠ ${esc(x.error)}</span>` : '',
   ].filter(Boolean).join('<br>')
   const salesFiles = d.sales?.files?.length > 1
-    ? `<span class="muted">${d.sales.files.length} KDP-Berichte der letzten 7 Tage berücksichtigt (z. B. je KDP-Konto einer).</span>`
+    ? `<span class="muted">${d.sales.files.length} KDP-Berichte der letzten 7 Tage gefunden (z. B. je KDP-Konto einer)${d.sales.pending > 0 ? `, davon ${d.sales.pending} noch nicht geladen` : ', alle geladen'}.</span>`
     : d.sales?.needsMultiScript
       ? `<span class="muted">Hinweis: Es wird nur der zuletzt abgelegte KDP-Bericht gelesen. Für mehrere KDP-Konten Apps Script Version ${d.sales.needsMultiScript} bereitstellen (Code aus dem Repo, bestehende Bereitstellung bearbeiten → „Neue Version“).</span>`
       : ''

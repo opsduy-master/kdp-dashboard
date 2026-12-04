@@ -12,7 +12,7 @@ const FOLDER_ID = '1QqhLbM0RAVXXT2pcFqCNRViYkGVZEeRA'
 // Erlaubte Dateiarten (Parameter „prefix“), die erste ist der Standard
 const PREFIXES = ['KDP_Dashboard', 'Sponsored_Products', 'US_Sponsored_Products']
 const TOKEN = 'HIER-EIN-LANGES-GEHEIMNIS-EINTRAGEN'
-const SCRIPT_VERSION = 6
+const SCRIPT_VERSION = 7
 // Mehrere KDP-Berichte (z. B. zwei KDP-Konten): so viele Tage zurück und höchstens so viele Dateien
 const MULTI_DAYS = 7
 const MULTI_MAX = 12
@@ -37,6 +37,9 @@ function doGet(e) {
   }
 
   const prefix = PREFIXES.indexOf(params.prefix) >= 0 ? params.prefix : PREFIXES[0]
+  // Ab Version 7: erst nur die Liste (schnell), dann jede Datei einzeln – so gibt es keine Zeitüberschreitung
+  if (params.list === '1') return json(list(prefix))
+  if (params.fileId) return json(one(prefix, params.fileId))
   if (params.multi === '1') return json(multi(prefix, params.seen))
   const files = DriveApp.getFolderById(FOLDER_ID).getFiles()
   let latest = null
@@ -54,6 +57,34 @@ function doGet(e) {
     return json(Object.assign({ unchanged: true }, meta))
   }
   return json(Object.assign({ data: Utilities.base64Encode(latest.getBlob().getBytes()) }, meta))
+}
+
+/** Ab Version 7: nur Metadaten aller passenden Dateien der letzten MULTI_DAYS Tage (neueste zuerst). */
+function list(prefix) {
+  const cutoff = new Date(Date.now() - MULTI_DAYS * 86400000)
+  const out = []
+  const files = DriveApp.getFolderById(FOLDER_ID).getFiles()
+  while (files.hasNext()) {
+    const f = files.next()
+    const name = f.getName()
+    if (!matches(name, prefix) || f.isTrashed()) continue
+    const t = f.getLastUpdated()
+    if (t < cutoff) continue
+    out.push({ id: f.getId(), name: name, modifiedTime: t.toISOString() })
+  }
+  out.sort(function (a, b) { return a.modifiedTime < b.modifiedTime ? 1 : -1 })
+  return { list: true, files: out.slice(0, 20), prefix, scriptVersion: SCRIPT_VERSION }
+}
+
+/** Ab Version 7: genau eine Datei – nur aus dem Berichte-Ordner und nur mit passendem Namen. */
+function one(prefix, fileId) {
+  let f
+  try { f = DriveApp.getFileById(fileId) } catch (err) { return { error: 'Datei nicht gefunden', prefix, scriptVersion: SCRIPT_VERSION } }
+  let inFolder = false
+  const parents = f.getParents()
+  while (parents.hasNext()) if (parents.next().getId() === FOLDER_ID) inFolder = true
+  if (!inFolder || !matches(f.getName(), prefix) || f.isTrashed()) return { error: 'Datei nicht im Berichte-Ordner', prefix, scriptVersion: SCRIPT_VERSION }
+  return { id: f.getId(), name: f.getName(), modifiedTime: f.getLastUpdated().toISOString(), prefix, scriptVersion: SCRIPT_VERSION, data: Utilities.base64Encode(f.getBlob().getBytes()) }
 }
 
 /**
