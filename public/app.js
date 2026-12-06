@@ -449,6 +449,65 @@ function stars(r) {
   return `<span class="stars" aria-hidden="true">${'★'.repeat(full)}${'☆'.repeat(5 - full)}</span>`
 }
 
+// ---------- Sortierung der Büchertabelle ----------
+/** Sortierwert je Spalte (data-sort im Tabellenkopf). null = kein Wert → landet immer am Ende. */
+const SORT_COLUMNS = {
+  title: ({ b, l }) => b.label || l.title || b.asin,
+  price: ({ b, l }) => { const p = displayPrice(b, l); return p ? toEur(p.price, l.currency || 'EUR') : null },
+  rating: ({ l }) => l.rating,
+  reviews: ({ l }) => l.reviews,
+  bsr: ({ l }) => l.bsr || null,
+  category: ({ l }) => (l.subRanks || [])[0]?.rank,
+  units: ({ s }) => s.units,
+  week: ({ w }) => w.now,
+  perDay: ({ w }) => w.now / 7,
+  royalty: ({ s }) => s.eur,
+  impressions: ({ a }) => a?.impressions,
+  spend: ({ a }) => a?.spendEur,
+  acos: ({ a }) => (a ? acos(a) : null),
+  breakEven: ({ be }) => be,
+  tacos: ({ a, s }) => (a ? tacos(a.spendEur, s.revenueEur) : null),
+  result: ({ a, s }) => (a ? s.eur - a.spendEur : null),
+  updated: ({ b }) => { const t = Date.parse(state.data.status?.[b.asin]?.lastSuccess); return Number.isFinite(t) ? t : null },
+}
+state.sort = SORT_COLUMNS[prefs.sort?.key] ? prefs.sort : null
+
+/** Klick auf Spaltenkopf: aufsteigend → absteigend → ursprüngliche Reihenfolge. */
+function toggleSort(key) {
+  const cur = state.sort
+  if (cur?.key !== key) state.sort = { key, dir: 'asc' }
+  else if (cur.dir === 'asc') state.sort = { key, dir: 'desc' }
+  else state.sort = null
+  prefs.sort = state.sort
+  savePrefs()
+  renderTable()
+}
+
+function renderSortHeaders() {
+  for (const th of document.querySelectorAll('#books-table th[data-sort]')) {
+    const on = state.sort?.key === th.dataset.sort
+    const dir = on ? state.sort.dir : null
+    th.setAttribute('aria-sort', dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none')
+    th.classList.toggle('sorted', on)
+    let ind = th.querySelector('.sort-ind')
+    if (!ind) {
+      ind = document.createElement('span')
+      ind.className = 'sort-ind'
+      ind.setAttribute('aria-hidden', 'true')
+      th.append(ind)
+    }
+    ind.textContent = dir === 'asc' ? '▲' : dir === 'desc' ? '▼' : '↕'
+  }
+}
+
+for (const th of document.querySelectorAll('#books-table th[data-sort]')) {
+  th.tabIndex = 0
+  th.addEventListener('click', () => toggleSort(th.dataset.sort))
+  th.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSort(th.dataset.sort) }
+  })
+}
+
 function renderTable() {
   const { books, status } = state.data
   const owner = idToBook()
@@ -479,15 +538,35 @@ function renderTable() {
   }
 
   const adsBook = adsByBook()
-  $('#books-table tbody').innerHTML = books.map((b, i) => {
+  const rows = books.map((b, i) => {
     const a = adsBook.has(b.asin) ? sumAds(adsBook.get(b.asin)) : null
     const be = breakEven(sumSales(byBookAll.get(b.asin) || []))
     const w = week.get(b.asin) || { now: 0, prev: 0 }
     const l = latestOf(b.asin) || {}
+    const s = sumSales(salesByBook.get(b.asin) || [])
+    return { b, i, a, be, w, l, s }
+  })
+  const col = SORT_COLUMNS[state.sort?.key]
+  if (col) {
+    const dir = state.sort.dir === 'desc' ? -1 : 1
+    const val = (r) => {
+      const v = col(r)
+      return v == null || (typeof v === 'number' && !Number.isFinite(v)) || v === '' ? null : v
+    }
+    rows.sort((x, y) => {
+      const vx = val(x), vy = val(y)
+      // Fehlende Werte (z. B. kein BSR) immer ans Ende, egal in welche Richtung sortiert wird
+      if (vx == null || vy == null) return vx == null && vy == null ? x.i - y.i : vx == null ? 1 : -1
+      const c = typeof vx === 'string' ? vx.localeCompare(vy, 'de', { sensitivity: 'base' }) : vx - vy
+      return c ? c * dir : x.i - y.i
+    })
+  }
+  renderSortHeaders()
+
+  $('#books-table tbody').innerHTML = rows.map(({ b, i, a, be, w, l, s }) => {
     const st = status[b.asin] || {}
     const d24 = snapshotBefore(b.asin, 20 * 3600 * 1000)
     const d7 = snapshotBefore(b.asin, 7 * DAY)
-    const s = sumSales(salesByBook.get(b.asin) || [])
     const rt = royaltyText(s.royalty)
     const title = b.label || l.title || b.asin
     const top = (l.subRanks || [])[0]

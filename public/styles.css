@@ -178,3 +178,10 @@ table.diag { width: 100%; border-collapse: collapse; font-size: 13px; }
 .diag th, .diag td { padding: 4px 6px; border-bottom: 1px solid var(--grid); text-align: left; }
 .diag .num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge.market { font-size: 10px; padding: 0 5px; vertical-align: 1px; }
+
+/* Sortierbare Spaltenköpfe der Büchertabelle */
+#books-table th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
+#books-table th[data-sort]:hover, #books-table th[data-sort]:focus-visible { color: var(--text); }
+#books-table th[data-sort].sorted { color: var(--text); }
+#books-table .sort-ind { margin-left: 4px; font-size: 10px; opacity: 0.35; }
+#books-table th.sorted .sort-ind { opacity: 1; }
