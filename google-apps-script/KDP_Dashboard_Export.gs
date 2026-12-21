@@ -131,9 +131,15 @@ function json(obj) {
 }
 
 function notify(params) {
+  params = params || {}
   const to = Session.getEffectiveUser().getEmail()
   const subject = String(params.subject || 'KDP-Dashboard').slice(0, 200)
   const body = String(params.body || '').slice(0, 5000)
   MailApp.sendEmail({ to: to, subject: subject, body: body, name: 'KDP-Dashboard' })
   return { ok: true, scriptVersion: SCRIPT_VERSION }
+}
+
+/** Im Editor ausführen: erteilt die Mail-Berechtigung und schickt eine Test-Mail an dich. */
+function testMail() {
+  return notify({ subject: 'KDP-Dashboard: Test-Mail', body: 'Wenn du das liest, kann das Dashboard dir E-Mails schicken.' })
 }
