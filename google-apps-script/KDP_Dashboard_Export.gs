@@ -12,7 +12,7 @@ const FOLDER_ID = '1QqhLbM0RAVXXT2pcFqCNRViYkGVZEeRA'
 // Erlaubte Dateiarten (Parameter „prefix“), die erste ist der Standard
 const PREFIXES = ['KDP_Dashboard', 'Sponsored_Products', 'US_Sponsored_Products']
 const TOKEN = 'HIER-EIN-LANGES-GEHEIMNIS-EINTRAGEN'
-const SCRIPT_VERSION = 7
+const SCRIPT_VERSION = 8
 // Mehrere KDP-Berichte (z. B. zwei KDP-Konten): so viele Tage zurück und höchstens so viele Dateien
 const MULTI_DAYS = 7
 const MULTI_MAX = 12
@@ -35,6 +35,9 @@ function doGet(e) {
       scriptVersion: SCRIPT_VERSION,
     })
   }
+
+  // Ab Version 8: E-Mail-Benachrichtigung (z. B. neue Testleser). Geht immer nur an den Besitzer dieses Scripts.
+  if (params.notify === '1') return json(notify(params))
 
   const prefix = PREFIXES.indexOf(params.prefix) >= 0 ? params.prefix : PREFIXES[0]
   // Ab Version 7: erst nur die Liste (schnell), dann jede Datei einzeln – so gibt es keine Zeitüberschreitung
@@ -125,4 +128,12 @@ function matches(name, prefix) {
 
 function json(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON)
+}
+
+function notify(params) {
+  const to = Session.getEffectiveUser().getEmail()
+  const subject = String(params.subject || 'KDP-Dashboard').slice(0, 200)
+  const body = String(params.body || '').slice(0, 5000)
+  MailApp.sendEmail({ to: to, subject: subject, body: body, name: 'KDP-Dashboard' })
+  return { ok: true, scriptVersion: SCRIPT_VERSION }
 }

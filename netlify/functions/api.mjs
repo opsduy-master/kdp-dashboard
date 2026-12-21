@@ -6,6 +6,7 @@ import { getRates } from '../lib/fx.mjs'
 import { MARKETPLACES } from '../lib/marketplaces.mjs'
 import { driveConfigured, getDriveState, importAllFromDrive } from '../lib/drive-import.mjs'
 import { mergeAds, mergeSales } from '../lib/sales.mjs'
+import { getTestleser } from '../lib/testleser.mjs'
 import { getAds, getAdsMap, getBooks, getHistory, getSales, getStatus, saveAds, saveAdsMap, saveBooks, saveSales, saveStatus, store } from '../lib/store.mjs'
 
 const json = (body, status = 200) =>
@@ -48,6 +49,10 @@ export default async (req) => {
       )
       const fetching = { mode: fetchMode(), provider: proxyProvider()?.name || null, intervalHours: refreshIntervalMs() / 3600000 }
       return json({ books, status, histories, sales, ads, adsMap, fx, fetching, drive: { configured: driveConfigured(), ...drive }, now: new Date().toISOString() })
+    }
+
+    if (route === 'testleser' && method === 'GET') {
+      return json(await getTestleser())
     }
 
     if (route === 'books' && method === 'POST') {

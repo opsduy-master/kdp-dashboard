@@ -1,5 +1,6 @@
 import { driveConfigured, getDriveState, importAllFromDrive } from '../lib/drive-import.mjs'
 import { refreshDue } from '../lib/refresh.mjs'
+import { checkTestleser } from '../lib/testleser.mjs'
 
 const DRIVE_CHECK_EVERY_MS = 60 * 60 * 1000
 
@@ -18,6 +19,12 @@ export default async () => {
         console.log(`Drive-Import (${x.kind}):`, x.error || (x.notFound ? 'keine Datei' : x.unchanged ? 'unverändert' : `${x.name}: ${x.added} neu, ${x.replaced} aktualisiert`))
       }
     }
+  }
+  // Testleser (familydoku.com): neue Anmeldungen/Rückmeldungen per E-Mail melden
+  try {
+    console.log('Testleser:', JSON.stringify(await checkTestleser({ deadline: Date.now() + 6000 })))
+  } catch (err) {
+    console.log('Testleser-Prüfung fehlgeschlagen:', String(err?.message || err))
   }
   const { results, due } = await refreshDue({ startWindowMs: Math.max(0, 8000 - (Date.now() - start)), hardDeadline: start + 26000 })
   const summary = Object.fromEntries(Object.entries(results).map(([asin, r]) => [asin, r.lastError || `ok (${r.method})`]))
