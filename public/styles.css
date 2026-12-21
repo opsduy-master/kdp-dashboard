@@ -179,6 +179,13 @@ table.diag { width: 100%; border-collapse: collapse; font-size: 13px; }
 .diag .num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge.market { font-size: 10px; padding: 0 5px; vertical-align: 1px; }
 
+/* Sortierbare Spaltenköpfe der Büchertabelle */
+#books-table th[data-sort] { cursor: pointer; user-select: none; white-space: nowrap; }
+#books-table th[data-sort]:hover, #books-table th[data-sort]:focus-visible { color: var(--text); }
+#books-table th[data-sort].sorted { color: var(--text); }
+#books-table .sort-ind { margin-left: 4px; font-size: 10px; opacity: 0.35; }
+#books-table th.sorted .sort-ind { opacity: 1; }
+
 /* Testleser */
 .tl-books { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .tl-book { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
