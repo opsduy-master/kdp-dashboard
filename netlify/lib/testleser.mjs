@@ -91,10 +91,15 @@ async function sendMail({ subject, body }, fetchImpl = fetch) {
   url.searchParams.set('subject', subject.slice(0, 200))
   url.searchParams.set('body', body.slice(0, 1500))
   const res = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(9000) })
-  const r = await res.json().catch(() => ({}))
+  const text = await res.text()
+  let r
+  try { r = JSON.parse(text) } catch {
+    // Keine JSON-Antwort = Google-Fehlerseite, meist fehlt die Berechtigung zum E-Mail-Senden
+    throw new Error(`Apps Script antwortet mit einer Fehlerseite (HTTP ${res.status}). Meist fehlt die Berechtigung zum E-Mail-Senden: im Script-Editor die Funktion „notify“ einmal ausführen und erlauben.`)
+  }
   if (r.ok) return
   if (r.error) throw new Error(r.error)
-  if ((r.scriptVersion || 0) < 8) throw new Error('Apps Script ist noch nicht Version 8 (Code aus google-apps-script einfügen und neue Version bereitstellen).')
+  if ((r.scriptVersion || 0) < 8) throw new Error(`Die Web-App läuft noch mit Script-Version ${r.scriptVersion || '?'}: Bereitstellen → Bereitstellungen verwalten → Stift → Version „Neue Version“ → Bereitstellen.`)
   throw new Error('Apps Script hat die E-Mail nicht bestätigt.')
 }
 
