@@ -815,6 +815,39 @@ function renderCharts() {
 }
 
 // ---------- Laden ----------
+// ---------- Testleser (familydoku.com, MailerLite) ----------
+const TL_BUCH = { mini: 'MiniDoku', junior: 'JuniorDoku', teen: 'TeenDoku' }
+async function loadTestleser() {
+  let d
+  try { d = await api('testleser') } catch (err) {
+    if (err.message === 'unauthorized') return
+    $('#tl-card').hidden = false
+    $('#tl-sub').innerHTML = `<span class="error">⚠ ${esc(err.message)}</span>`
+    return
+  }
+  $('#tl-card').hidden = false
+  if (!d.configured) {
+    $('#tl-sub').textContent = 'MAILERLITE_TOKEN in Netlify setzen, dann erscheinen hier die Testleser.'
+    $('#tl-books').innerHTML = ''
+    $('#tl-table tbody').innerHTML = ''
+    return
+  }
+  const n = d.notify || {}
+  $('#tl-sub').innerHTML = `${fmtNum(d.leser.length)} Testleser · ${(() => { const r = d.leser.filter((l) => l.rueckmeldung).length; return `${fmtNum(r)} Rückmeldung${r === 1 ? '' : 'en'}` })()}` +
+    (n.lastError ? ` · <span class="error" title="${esc(n.lastError)}">⚠ E-Mail-Hinweis: ${esc(n.lastError)}</span>`
+      : n.lastSent ? ` · letzte E-Mail ${rel(n.lastSent)}` : n.checkedAt ? ' · E-Mail-Hinweis aktiv' : '')
+  $('#tl-books').innerHTML = Object.values(d.books).map((b) => `<div class="tl-book">
+      <strong>${esc(b.name)}</strong><span>${fmtNum(b.vergeben)} von ${fmtNum(b.plaetze)} Plätzen · ${fmtNum(b.rueckmeldungen)} Rückmeldung${b.rueckmeldungen === 1 ? '' : 'en'}</span>
+      <div class="tl-bar"><i style="width:${Math.min(100, (100 * b.vergeben) / b.plaetze)}%"></i></div></div>`).join('')
+  $('#tl-table tbody').innerHTML = d.leser.length ? d.leser.map((l) => `<tr>
+      <td class="small" style="white-space:nowrap">${l.datum ? new Date(l.datum).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : '–'}</td>
+      <td><strong>${esc(l.name || '–')}</strong><br><span class="muted small">${esc(l.email)}</span>${l.nachricht ? `<br><span class="small">„${esc(l.nachricht)}“</span>` : ''}</td>
+      <td>${esc(TL_BUCH[l.buch] || l.buch || '–')}</td>
+      <td class="small">${esc(l.wer || '–')}<br><span class="muted">${esc(l.wo || '')}</span></td>
+      <td class="small">${l.rueckmeldung ? `✓ ${l.sterne ? esc(l.sterne) + ' ★' : ''}${l.gefallen ? `<br>${esc(l.gefallen)}` : ''}${l.rezension ? `<br><span class="muted">Rezension: ${esc(l.rezension)}</span>` : ''}` : '<span class="muted">noch offen</span>'}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="muted">Noch keine Anmeldungen.</td></tr>'
+}
+
 async function load() {
   const data = await api('data')
   state.data = data
@@ -822,6 +855,7 @@ async function load() {
   $('#login').hidden = true
   $('#app').hidden = false
   render()
+  loadTestleser()
 }
 
 function progress(text, kind = 'warn') {

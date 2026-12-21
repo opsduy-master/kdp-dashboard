@@ -185,3 +185,11 @@ table.diag { width: 100%; border-collapse: collapse; font-size: 13px; }
 #books-table th[data-sort].sorted { color: var(--text); }
 #books-table .sort-ind { margin-left: 4px; font-size: 10px; opacity: 0.35; }
 #books-table th.sorted .sort-ind { opacity: 1; }
+
+/* Testleser */
+.tl-books { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tl-book { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.tl-book span { font-size: 13px; color: var(--text-2); }
+.tl-bar { height: 6px; border-radius: 3px; background: var(--grid); overflow: hidden; }
+.tl-bar i { display: block; height: 100%; background: var(--s1); }
+#tl-table { min-width: 700px; }

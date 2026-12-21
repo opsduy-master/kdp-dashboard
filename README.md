@@ -157,3 +157,14 @@ npx netlify-cli dev            # http://localhost:8888
 | `netlify/lib/store.mjs` | Speicherung in Netlify Blobs |
 
 Wenn Amazon das Seitenlayout ändert und Werte fehlen, liegen die Selektoren gesammelt in `netlify/lib/scrape.mjs`.
+
+## Testleser (familydoku.com)
+
+Die Karte „Testleser“ zeigt die Anmeldungen aus MailerLite (Gruppe „Testleser Zusage“) mit Plätzen je Buch und ob eine Rückmeldung kam.
+Der Scheduled-Job prüft alle 15 Minuten auf neue Anmeldungen/Rückmeldungen und schickt dann eine E-Mail an das Google-Konto, dem das Apps Script gehört.
+
+Einrichtung:
+1. In Netlify (Site des Dashboards) `MAILERLITE_TOKEN` setzen (derselbe Token wie bei familydoku.com) und neu deployen.
+2. Apps Script auf **Version 8** bringen (Code aus `google-apps-script/KDP_Dashboard_Export.gs` einfügen, bestehende Bereitstellung bearbeiten → „Neue Version“). Beim Speichern einmal die neue Berechtigung „E-Mails in Ihrem Namen senden“ erlauben.
+
+Beim ersten Lauf merkt sich das Dashboard nur den Stand, E-Mails kommen erst für spätere Anmeldungen.
