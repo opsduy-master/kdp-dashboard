@@ -21,7 +21,7 @@ const state = {
   marketplace: prefs.marketplace ?? 'all',
   view: prefs.view === 'all' ? 'all' : 'language', // Büchertabelle: nach Sprache gruppiert oder Gesamtübersicht
   chartLanguage: LANGUAGES[prefs.chartLanguage] ? prefs.chartLanguage : 'all',
-  selected: null,
+  picked: new Set(prefs.picked || []), // in den Diagrammen ausgewählte Produktseiten (Schlüssel wie bookListings), leer = alle
   charts: {},
 }
 
@@ -57,7 +57,8 @@ const fxRate = (cur) => (!cur || cur === 'EUR' ? 1 : state.data?.fx?.rates?.[cur
 const toEur = (v, cur) => { const r = fxRate(cur); return r ? v / r : null }
 
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-const seriesColor = (i) => (i < 8 ? cssVar(`--s${i + 1}`) : cssVar('--muted'))
+// Acht Farben; ab dem neunten Buch wiederholen sie sich, die Linie im Diagramm ist dann gepunktet
+const seriesColor = (i) => cssVar(`--s${(i % 8) + 1}`)
 
 // ---------- API ----------
 async function api(path, opts = {}) {
@@ -208,7 +209,6 @@ const pct = (v) => (v == null || !Number.isFinite(v) ? '–' : `${nf1.format(v *
 const acos = (a) => (a.sales > 0 ? a.spend / a.sales : null)
 const acosText = (a) => (a.sales > 0 ? pct(a.spend / a.sales) : a.spend > 0 ? '<span class="muted">kein Umsatz</span>' : '–')
 const ctr = (a) => (a.impressions > 0 ? a.clicks / a.impressions : null)
-const cpc = (a) => (a.clicks > 0 ? a.spend / a.clicks : null)
 /** TACoS = Werbekosten ÷ Gesamtumsatz (organisch + Werbung), beides in EUR ohne Steuer. */
 const tacos = (spendEur, revenueEur) => (revenueEur > 0 ? spendEur / revenueEur : null)
 const tacosText = (spendEur, revenueEur) =>
@@ -251,37 +251,6 @@ function adsByBook(rows = filteredAds()) {
   return out
 }
 
-// Ab so vielen Impressionen ist eine CTR aussagekräftig (sonst wäre 1 Impression + 1 Klick = 100 %)
-const MIN_IMPRESSIONS_FOR_CTR = 100
-
-function bestCampaignTiles(periodLabel) {
-  if (!(state.data.ads || []).length) return []
-  const byCampaign = new Map()
-  for (const r of filteredAds()) {
-    if (!byCampaign.has(r.campaign)) byCampaign.set(r.campaign, [])
-    byCampaign.get(r.campaign).push(r)
-  }
-  const camps = [...byCampaign.entries()].map(([name, rs]) => ({ name, a: sumAds(rs) }))
-  const byImpr = camps.filter((c) => c.a.impressions > 0).sort((x, y) => y.a.impressions - x.a.impressions)[0]
-  const withClicks = camps.filter((c) => c.a.clicks > 0)
-  const solid = withClicks.filter((c) => c.a.impressions >= MIN_IMPRESSIONS_FOR_CTR)
-  const byCtr = (solid.length ? solid : withClicks).sort((x, y) => ctr(y.a) - ctr(x.a))[0]
-  return [
-    {
-      label: `Beste Kampagne · Impressionen`,
-      value: byImpr ? fmtNum(byImpr.a.impressions) : '–',
-      sub: byImpr ? `${esc(byImpr.name)}<br>${fmtNum(byImpr.a.clicks)} Klicks · CTR ${pct(ctr(byImpr.a))}` : 'keine Impressionen im Zeitraum',
-    },
-    {
-      label: `Beste Kampagne · CTR`,
-      value: byCtr ? pct(ctr(byCtr.a)) : '–',
-      sub: byCtr
-        ? `${esc(byCtr.name)}<br>${fmtNum(byCtr.a.clicks)} Klicks bei ${fmtNum(byCtr.a.impressions)} Impressionen${solid.length ? '' : ' <span class="muted">(noch wenig Daten)</span>'}`
-        : 'noch keine Klicks im Zeitraum',
-    },
-  ]
-}
-
 /**
  * Tantiemen: Hauptwert ist die Summe in EUR (Fremdwährungen zum EZB-Kurs umgerechnet),
  * darunter die Beträge in Fremdwährung, z. B. „davon 23,98 $“.
@@ -318,8 +287,9 @@ function render() {
   renderKpis()
   renderTable()
   renderUnmapped()
-  renderAds()
-  renderChartLanguages()
+  renderCampaignHint()
+  if ($('#dlg-campaigns').open) renderCampaigns()
+  renderChartFilter()
   renderCharts()
   $('#empty').hidden = books.length > 0
   const d = state.data.drive || {}
@@ -416,7 +386,6 @@ function renderKpis() {
     ...adTiles,
     ...tacosTile,
     ...organicTile,
-    ...bestCampaignTiles(periodLabel),
     {
       label: 'Rezensionen gesamt', value: fmtNum(totalReviews),
       sub: (avgRating ? `Ø ${nf1.format(avgRating)} ★ ` : '') + (reviewsWeekAgo ? deltaHtml(totalReviews - reviewsWeekAgo) + ' in 7 Tagen' : ''),
@@ -614,7 +583,7 @@ function renderTable() {
   const bookRow = (r) => {
     const { b, i, l } = r
     const [main, ...extra] = bookListings(b)
-    const selected = state.selected === b.asin ? 'selected' : ''
+    const selected = bookListings(b).some((x) => state.picked.has(x.key)) ? 'selected' : ''
     return `<tr data-asin="${b.asin}" class="${selected}">
       <td><div class="book-cell">
         ${l.image ? `<img src="${esc(l.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ph"></div>'}
@@ -671,79 +640,55 @@ function renderUnmapped() {
       <button class="btn" data-new-book="${esc(g.id)}" data-market="${marketFromName(topMarket(g)) || ''}">Als neues Buch</button>` : ''}</li>`).join('')}</ul></div>`
 }
 
-function renderAds() {
-  $('#ads-card').hidden = !(state.data.ads || []).length
-  if (!(state.data.ads || []).length) return
-  const all = adsInMarket()
-  const rows = filteredAds()
-  const dates = all.map((r) => r.date)
-  $('#ads-sub').textContent = !all.length ? `Keine Werbedaten für ${state.marketplace}` : `Daten vom ${new Date(dates[0]).toLocaleDateString('de-DE')} bis ${new Date(dates[dates.length - 1]).toLocaleDateString('de-DE')} · Umsatz und Bestellungen laut Amazon Ads (14 Tage nach Klick)`
-
+/** Kampagnen mit Ausgaben im gewählten Zeitraum, die noch keinem Buch zugeordnet sind (ihre Kosten fehlen sonst beim Buch). */
+function renderCampaignHint() {
   const map = state.data.adsMap || {}
-  const opts = (sel) => `<option value="">– nicht zugeordnet –</option>` +
-    bookOptions(sel)
+  const open = filteredAds().filter((r) => !map[r.campaign] && r.spend > 0)
+  const names = new Set(open.map((r) => r.campaign))
+  const el = $('#campaign-hint')
+  el.hidden = !names.size
+  el.innerHTML = names.size
+    ? `<span>⚠ ${names.size === 1 ? 'Eine Kampagne ist' : `${names.size} Kampagnen sind`} keinem Buch zugeordnet. ${money(sumAds(open).spendEur)} Werbekosten fehlen deshalb bei ACOS, TACoS und Ergebnis der Bücher.</span>
+      <button class="btn small-btn" data-open-campaigns>Jetzt zuordnen</button>` : ''
+}
+
+/** Dialog „Kampagnen zuordnen“: offene zuerst, dann nach Ausgaben (gesamter importierter Zeitraum). */
+function renderCampaigns() {
+  const map = state.data.adsMap || {}
   const byCampaign = new Map()
-  for (const r of rows) {
+  for (const r of state.data.ads || []) {
     if (!byCampaign.has(r.campaign)) byCampaign.set(r.campaign, [])
     byCampaign.get(r.campaign).push(r)
   }
-  // Kampagnen ohne Daten im Zeitraum trotzdem zeigen, damit sie zugeordnet werden können
-  for (const r of all) if (!byCampaign.has(r.campaign)) byCampaign.set(r.campaign, [])
-  const campaigns = [...byCampaign.entries()].map(([name, rs]) => ({ name, a: sumAds(rs) }))
-    .sort((x, y) => y.a.spend - x.a.spend || y.a.impressions - x.a.impressions || x.name.localeCompare(y.name))
-
-  $('#ads-campaigns tbody').innerHTML = campaigns.map(({ name, a }) => {
-    const mapped = map[name]
+  const campaigns = [...byCampaign.entries()].map(([name, rs]) => ({ name, a: sumAds(rs), mapped: map[name] }))
+    .sort((x, y) => Boolean(x.mapped) - Boolean(y.mapped) || y.a.spendEur - x.a.spendEur || x.name.localeCompare(y.name))
+  $('#campaign-list').innerHTML = campaigns.length ? campaigns.map(({ name, a, mapped }) => {
     const guess = mapped ? null : campaignGuess(name)
-    const bookCell = `<div class="camp-book"><select data-camp="${esc(name)}" aria-label="Buch für ${esc(name)}">${opts(mapped || guess)}</select>${
-      guess ? `<button class="btn small-btn" data-camp-ok="${esc(name)}" title="Vorgeschlagene Zuordnung speichern">✓ Übernehmen</button>` : ''}</div>`
-    return `<tr>
-      <td>${esc(name)}</td>
-      <td>${bookCell}</td>
-      <td class="num">${fmtNum(a.impressions)}</td>
-      <td class="num">${fmtNum(a.clicks)}</td>
-      <td class="num">${pct(ctr(a))}</td>
-      <td class="num">${cpc(a) != null ? money(cpc(a), a.currency) : '–'}</td>
-      <td class="num">${moneyEur(a.spend, a.currency)}</td>
-      <td class="num">${money(a.sales, a.currency)}</td>
-      <td class="num">${acosText(a)}</td>
-      <td class="num">${fmtNum(a.orders)}</td>
-    </tr>`
-  }).join('')
-
-  const byTarget = new Map()
-  for (const r of rows) {
-    const k = [r.campaign, r.targeting, r.matchType].join('|')
-    if (!byTarget.has(k)) byTarget.set(k, { campaign: r.campaign, targeting: r.targeting, matchType: r.matchType, rows: [] })
-    byTarget.get(k).rows.push(r)
-  }
-  const targets = [...byTarget.values()].map((t) => ({ ...t, a: sumAds(t.rows) }))
-    .sort((x, y) => y.a.spend - x.a.spend || y.a.clicks - x.a.clicks || y.a.impressions - x.a.impressions)
-    .slice(0, 15)
-  $('#ads-targets tbody').innerHTML = targets.length ? targets.map(({ campaign, targeting, matchType, a }) => `<tr>
-      <td><strong>${esc(targeting)}</strong></td>
-      <td><span class="badge">${esc(matchType)}</span></td>
-      <td class="small">${esc(campaign)}</td>
-      <td class="num">${fmtNum(a.impressions)}</td>
-      <td class="num">${fmtNum(a.clicks)}</td>
-      <td class="num">${pct(ctr(a))}</td>
-      <td class="num">${cpc(a) != null ? money(cpc(a), a.currency) : '–'}</td>
-      <td class="num">${money(a.spend, a.currency)}</td>
-      <td class="num">${money(a.sales, a.currency)}</td>
-      <td class="num">${acosText(a)}</td>
-    </tr>`).join('') : '<tr><td colspan="10" class="muted">Keine Werbedaten im gewählten Zeitraum.</td></tr>'
+    return `<li class="${mapped ? '' : 'open'}">
+      <div><strong>${esc(name)}</strong><br><span class="muted small">${moneyEur(a.spend, a.currency)} Ausgaben${mapped ? '' : ' · nicht zugeordnet'}</span></div>
+      <div class="camp-book"><select data-camp="${esc(name)}" aria-label="Buch für ${esc(name)}"><option value="">– nicht zugeordnet –</option>${bookOptions(mapped || guess)}</select>${
+        guess ? `<button type="button" class="btn small-btn" data-camp-ok="${esc(name)}" title="Vorgeschlagene Zuordnung speichern">✓ Übernehmen</button>` : ''}</div>
+    </li>`
+  }).join('') : '<li class="muted">Noch keine Werbedaten importiert.</li>'
 }
+
+function openCampaigns() {
+  renderCampaigns()
+  $('#dlg-campaigns').showModal()
+}
+$('#campaign-hint').addEventListener('click', (e) => { if (e.target.closest('[data-open-campaigns]')) openCampaigns() })
+$('#btn-campaigns').addEventListener('click', () => { $('#dlg-settings').close(); openCampaigns() })
 
 async function saveCampaign(campaign, asin) {
   await api('ads-map', { method: 'POST', body: JSON.stringify({ campaign, asin }) })
   await load()
 }
 
-$('#ads-campaigns tbody').addEventListener('change', (e) => {
+$('#campaign-list').addEventListener('change', (e) => {
   const sel = e.target.closest('select[data-camp]')
   if (sel) saveCampaign(sel.dataset.camp, sel.value)
 })
-$('#ads-campaigns tbody').addEventListener('click', (e) => {
+$('#campaign-list').addEventListener('click', (e) => {
   const ok = e.target.closest('[data-camp-ok]')
   if (!ok) return
   const sel = ok.parentElement.querySelector('select[data-camp]')
@@ -810,27 +755,35 @@ function barChart(id, field, label, subId, { rows, fmt = fmtNum } = {}) {
   })
 }
 
+/** Alle Linien der Verlaufs-Diagramme nach Sprache geordnet, begrenzt auf die gewählte Sprache. */
+function chartSeries() {
+  return state.data.books.flatMap((b, i) => bookListings(b).map((l) => ({
+    b, l, key: l.key, color: seriesColor(i),
+    // gestrichelt = weiterer Marktplatz desselben Buchs, gepunktet = Farbe kommt zum zweiten Mal vor
+    dash: !l.primary ? 'dashed' : i >= 8 ? 'dotted' : 'solid',
+  }))).filter(({ b }) => state.chartLanguage === 'all' || bookLanguage(b) === state.chartLanguage)
+    .sort((x, y) => SORT_COLUMNS.language(x) - SORT_COLUMNS.language(y))
+}
+const DASH = { solid: [], dashed: [8, 5], dotted: [2, 4] }
+
 function historyDatasets(field) {
   const from = state.days ? Date.now() - state.days * DAY : 0
-  return state.data.books.flatMap((b, i) => bookListings(b).map((l) => ({ b, i, l })))
-    .filter(({ b }) => state.chartLanguage === 'all' || bookLanguage(b) === state.chartLanguage)
-    .map(({ b, i, l }) => {
-    const pts = (state.data.histories[l.key] || [])
+  const all = chartSeries()
+  const picked = all.filter((x) => state.picked.has(x.key))
+  return (picked.length ? picked : all).map(({ b, l, key, color, dash }) => {
+    const pts = (state.data.histories[key] || [])
       .filter((s) => s[field] != null && Date.parse(s.t) >= from)
       .map((s) => ({ x: s.t, y: s[field] }))
-    const dim = state.selected && state.selected !== b.asin
-    const color = seriesColor(i)
     return {
-      label: `${bookOption(b)}${bookListings(b).length > 1 ? ` · ${MARKETS[l.marketplace].label}` : ''}`,
+      label: `${bookName(b)} · ${MARKETS[l.marketplace].label}`,
       data: pts,
-      borderDash: l.primary ? [] : [6, 4], // weitere Marktplätze desselben Buchs gestrichelt
-      borderColor: dim ? color + '33' : color,
+      borderColor: color,
       backgroundColor: color,
-      borderWidth: state.selected === b.asin ? 3 : 2,
+      borderDash: DASH[dash],
+      borderWidth: picked.length ? 3 : 2,
       pointRadius: pts.length < 40 ? 3 : 0,
       pointHoverRadius: 5,
       tension: 0.2,
-      order: state.selected === b.asin ? 0 : 1,
     }
   })
 }
@@ -844,7 +797,6 @@ function lineChart(id, field, { reverseLog = false } = {}) {
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       plugins: {
         ...baseOptions().plugins,
-        legend: { display: datasets.length > 1, position: 'bottom', labels: { usePointStyle: true, pointStyle: 'rectRounded', boxWidth: 10, color: cssVar('--text-2') } },
         tooltip: { ...baseOptions().plugins.tooltip, callbacks: { label: (c) => ` ${c.dataset.label}: ${reverseLog ? '#' : ''}${fmtNum(c.parsed.y)}` } },
       },
       scales: {
@@ -857,26 +809,43 @@ function lineChart(id, field, { reverseLog = false } = {}) {
   })
 }
 
-function renderChartLanguages() {
+/** Buchauswahl über den Verlaufs-Diagrammen: Sprache, dann Titel an- und abwählen. Ohne Auswahl sind alle Linien zu sehen. */
+function renderChartFilter() {
   const langs = usedLanguages()
   if (!langs.includes(state.chartLanguage)) state.chartLanguage = 'all'
-  for (const el of document.querySelectorAll('.chart-lang')) {
-    el.hidden = langs.length < 2
-    el.innerHTML = [['all', 'Alle'], ...langs.map((l) => [l, LANGUAGES[l].label])].map(([k, label]) =>
-      `<button data-lang="${k}" role="radio" aria-checked="${k === state.chartLanguage}">${label}</button>`).join('')
-  }
+  const el = $('#chart-lang')
+  el.hidden = langs.length < 2
+  el.innerHTML = [['all', 'Alle Sprachen'], ...langs.map((l) => [l, LANGUAGES[l].label])].map(([k, label]) =>
+    `<button data-lang="${k}" role="radio" aria-checked="${k === state.chartLanguage}">${label}</button>`).join('')
+  const series = chartSeries()
+  const n = series.filter((x) => state.picked.has(x.key)).length
+  $('#chart-books').innerHTML = series.map(({ b, l, key, color, dash }) => {
+    const bsr = latestOf(key)?.bsr
+    return `<button type="button" class="pick" data-pick="${key}" aria-pressed="${state.picked.has(key)}" title="${esc(bookName(b))} · ${MARKETS[l.marketplace].label}">
+      <i class="line" style="border-top:3px ${dash} ${color}"></i>
+      <span class="pick-title">${esc(bookName(b))}</span>
+      <span class="muted small nowrap">${marketOf(l).label.replace('amazon', '')}${bsr ? ` · #${fmtNum(bsr)}` : ''}</span></button>`
+  }).join('')
+  $('#chart-books').classList.toggle('has-picks', n > 0)
+  $('#chart-reset').disabled = !n
+  $('#chart-pick-info').textContent = n ? `${n} von ${series.length} ausgewählt` : `alle ${series.length} sichtbar`
+  $('#reviews-sub').textContent = `Gleiche Auswahl wie beim BSR-Verlauf (${n ? `${n} von ${series.length}` : 'alle'})`
+}
+
+function updateLineCharts() {
+  prefs.picked = [...state.picked]
+  prefs.chartLanguage = state.chartLanguage
+  savePrefs()
+  renderChartFilter()
+  lineChart('chart-bsr', 'bsr', { reverseLog: true })
+  lineChart('chart-reviews', 'reviews')
 }
 
 function renderCharts() {
   chartDefaults()
   barChart('chart-units', 'units', 'Einheiten', 'units-sub')
-  barChart('chart-kenp', 'kenp', 'KENP-Seiten', 'kenp-sub')
   lineChart('chart-bsr', 'bsr', { reverseLog: true })
   lineChart('chart-reviews', 'reviews')
-  if ((state.data.ads || []).length) {
-    const rows = filteredAds().map((r) => ({ date: r.date, spend: toEur(r.spend, r.currency || 'EUR') ?? 0 }))
-    barChart('chart-ads', 'spend', 'Werbekosten (EUR)', null, { rows, fmt: (v) => money(v) })
-  }
 }
 
 // ---------- Laden ----------
@@ -916,7 +885,9 @@ async function loadTestleser() {
 async function load() {
   const data = await api('data')
   state.data = data
-  if (state.selected && !data.books.some((b) => b.asin === state.selected)) state.selected = null
+  // Auswahl gelöschter Bücher oder Marktplätze vergessen
+  const keys = new Set(allListings().map((l) => l.key))
+  for (const k of state.picked) if (!keys.has(k)) state.picked.delete(k)
   $('#login').hidden = true
   $('#app').hidden = false
   render()
@@ -1012,10 +983,15 @@ $('#books-table tbody').addEventListener('click', async (e) => {
   if (e.target.closest('a')) return
   const row = e.target.closest('tr[data-asin]')
   if (!row) return
-  state.selected = state.selected === row.dataset.asin ? null : row.dataset.asin
+  // Klick auf eine Buchzeile wählt das Buch (alle Marktplätze) in den Diagrammen aus bzw. ab
+  const book = state.data.books.find((b) => b.asin === row.dataset.asin)
+  const keys = bookListings(book).map((l) => l.key)
+  const on = keys.some((k) => state.picked.has(k))
+  for (const k of keys) on ? state.picked.delete(k) : state.picked.add(k)
+  // Buch sichtbar machen, auch wenn im Diagramm gerade eine andere Sprache gewählt ist
+  if (!on && state.chartLanguage !== 'all' && bookLanguage(book) !== state.chartLanguage) state.chartLanguage = 'all'
   renderTable()
-  lineChart('chart-bsr', 'bsr', { reverseLog: true })
-  lineChart('chart-reviews', 'reviews')
+  updateLineCharts()
 })
 
 $('#view').addEventListener('click', (e) => {
@@ -1025,14 +1001,25 @@ $('#view').addEventListener('click', (e) => {
   prefs.view = state.view; savePrefs()
   renderTable()
 })
-for (const el of document.querySelectorAll('.chart-lang')) el.addEventListener('click', (e) => {
+$('#chart-lang').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-lang]')
   if (!b) return
   state.chartLanguage = b.dataset.lang
-  prefs.chartLanguage = state.chartLanguage; savePrefs()
-  renderChartLanguages()
-  lineChart('chart-bsr', 'bsr', { reverseLog: true })
-  lineChart('chart-reviews', 'reviews')
+  updateLineCharts()
+})
+$('#chart-books').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-pick]')
+  if (!b) return
+  const key = b.dataset.pick
+  if (!state.picked.delete(key)) state.picked.add(key)
+  updateLineCharts()
+  renderTable()
+  document.querySelector(`[data-pick="${key}"]`)?.focus()
+})
+$('#chart-reset').addEventListener('click', () => {
+  state.picked.clear()
+  updateLineCharts()
+  renderTable()
 })
 
 $('#unmapped').addEventListener('click', async (e) => {
