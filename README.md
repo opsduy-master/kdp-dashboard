@@ -1,6 +1,6 @@
 # KDP Dashboard
 
-Ein privates Dashboard für deine Bücher auf **amazon.de** und **amazon.com**: Preis, Bewertung, Anzahl der Rezensionen,
+Ein privates Dashboard für deine Bücher auf **amazon.de**, **amazon.com**, **amazon.co.uk**, **amazon.es** und **amazon.fr**: Preis, Bewertung, Anzahl der Rezensionen,
 BSR (Haupt- und Unterkategorien) und Verkäufe, Tantiemen und KENP auf einer Seite, ohne Amazon oder KDP öffnen zu müssen.
 
 - **Amazon-Daten** (Preis, Bewertung, Rezensionen, BSR) werden automatisch abgerufen: Alle 15 Minuten läuft ein Job,
@@ -71,7 +71,7 @@ neueste `Sponsored_Products*.xlsx` aus dem Google-Drive-Ordner (dafür Apps Scri
 | Kennzahl | Formel | Wo |
 |---|---|---|
 | **Umsatz** | Netto verkaufte Einheiten × *Ø Angebotspreis ohne Steuer* aus dem KDP-Bericht (fehlt er: *Ø Listenpreis ohne Steuer*). KENP zählt mit seinen Tantiemen. USD → EUR zum EZB-Kurs. | Basis für TACoS und Break-even |
-| **TACoS** | Werbekosten ÷ Gesamtumsatz (organisch + Werbung) | Kachel (gesamt, darunter 🇩🇪 DE / 🇺🇸 US) und Spalte je Buch |
+| **TACoS** | Werbekosten ÷ Gesamtumsatz (organisch + Werbung) | Kachel (gesamt, darunter je Marktplatz mit Werbung) und Spalte je Buch |
 | **Break-even-ACOS** | Tantiemen ÷ Umsatz je verkauftem Exemplar (= Marge in %), aus allen importierten Verkäufen des Buchs | Spalte je Buch; der ACOS daneben ist grün, wenn er darunter liegt, rot, wenn darüber |
 | **Ergebnis** | Tantiemen − Werbekosten (EUR) im Zeitraum | Kachel gesamt und Spalte je Buch |
 | **Organischer Anteil** | (Einheiten laut KDP − Einheiten über Werbeklicks laut Amazon Ads) ÷ Einheiten | Kachel; je Buch unter „Einheiten“ |
@@ -83,9 +83,23 @@ ist deshalb eine Näherung. KDP-Zeilen, die vor Einführung der Preisspalte impo
 schätzt das Dashboard den Umsatz mit dem aktuellen Amazon-Preis der Ausgabe (amazon.de ohne 7 % MwSt.) und zeigt den geschätzten Anteil
 in der TACoS-Kachel an. Ein erneuter Import des Zeitraums ersetzt die Schätzung durch die echten Werte.
 
+## Sprachen und Marktplätze
+
+- **Ansicht „Nach Sprache“** (Standard): Die Büchertabelle ist in Deutsch, Englisch, Spanisch und Französisch gegliedert, jede Gruppe mit
+  Summenzeile. Sortiert wird innerhalb der Gruppen. **„Gesamtübersicht“** zeigt alle Bücher in einer Liste mit der Spalte „Sprache“,
+  sortiert wird über alle hinweg.
+- Die Sprache folgt dem Hauptmarktplatz (amazon.com und amazon.co.uk = Englisch) und lässt sich im Buch-Dialog (✎) ändern.
+- **Mehrere Marktplätze je Buch:** Im Dialog unter „Weitere Marktplätze“ ankreuzen, z. B. amazon.co.uk bei der englischen Ausgabe. Unter dem
+  Buch erscheint dann eine Zeile „davon“ mit Preis, BSR, Bewertungen, Verkäufen und Werbung dieses Marktplatzes. Die Buchzeile enthält
+  immer die Verkäufe aller Marktplätze. Jeder Marktplatz ist ein eigener Amazon-Abruf (Credits beim Scraping-Dienst).
+- Der Filter **Marktplatz** gilt für Verkäufe **und** Werbung.
+- **Werbeberichte aus UK, Spanien, Frankreich:** wie den deutschen Bericht in den Drive-Ordner legen, mit Länderkürzel am Ende:
+  `Sponsored_Products_Targeting_Bericht_UK.csv`, `…_ES.csv`, `…_FR.csv` (XLSX geht auch). Nötig ist Apps Script ab **Version 7**.
+  Je Dateiname wird nur die neueste Datei gelesen. Die Kampagnen erscheinen als „… [UK]“, „… [ES]“, „… [FR]“.
+
 ## Bücher auf amazon.com (USD)
 
-- Beim Hinzufügen (**+ Buch**) oder Bearbeiten (✎) den **Marktplatz** wählen: *amazon.de* oder *amazon.com*. Preis, Bewertungen und BSR
+- Beim Hinzufügen (**+ Buch**) oder Bearbeiten (✎) den **Hauptmarktplatz** wählen. Preis, Bewertungen und BSR
   werden dann von der jeweiligen Produktseite gelesen (US-Zahlenformat, Preise in USD). Bestehende Bücher bleiben auf amazon.de.
 - Verkäufe von Amazon.com kommen wie gewohnt aus dem KDP-Bericht (Spalte *Marketplace*/*Währung*; fehlt die Währung, wird sie aus dem
   Marktplatz abgeleitet).
@@ -153,7 +167,8 @@ npx netlify-cli dev            # http://localhost:8888
 | `netlify/functions/api.mjs` | API unter `/api/*` (Daten, Bücher, manueller Abruf, Verkaufsimport), passwortgeschützt |
 | `netlify/functions/scheduled-refresh.mjs` | Job alle 15 Minuten, ruft fällige Bücher ab |
 | `netlify/lib/fetch-amazon.mjs` | Abruf: Browser-Header, Cookie-Sitzung, Wiederholung, Scraping-Dienste |
-| `netlify/lib/scrape.mjs` | Auswertung der amazon.de-Produktseite |
+| `netlify/lib/scrape.mjs` | Auswertung der Amazon-Produktseite (de, com, co.uk, es, fr) |
+| `public/markets.js` | Marktplätze, Sprachen und ihre Zuordnung (Browser und Functions) |
 | `netlify/lib/store.mjs` | Speicherung in Netlify Blobs |
 
 Wenn Amazon das Seitenlayout ändert und Werte fehlen, liegen die Selektoren gesammelt in `netlify/lib/scrape.mjs`.

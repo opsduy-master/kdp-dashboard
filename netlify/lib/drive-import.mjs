@@ -9,7 +9,9 @@ const KINDS = {
   // (z. B. JuniorDoku DE in einem Konto, die US-Ausgaben in einem anderen). Sonst gewinnt nur die zuletzt abgelegte Datei.
   // Erst die Liste, dann jede Datei einzeln (alles auf einmal dauerte zu lange).
   sales: { prefix: 'KDP_Dashboard', stateKey: 'drive-import', label: 'KDP-Bericht', parse: parseKdpWorkbook, get: getSales, save: saveSales, merge: mergeSales, multi: true, multiScript: 7 },
-  ads: { prefix: 'Sponsored_Products', stateKey: 'drive-import-ads', label: 'Werbebericht', parse: parseAdsWorkbook, get: getAds, save: saveAds, merge: mergeAds },
+  // Deutschland und alle weiteren Länder außer USA: „Sponsored_Products….xlsx“, „…_UK.csv“, „…_ES.csv“, „…_FR.csv“.
+  // latestPerName: Die Berichte sind fortlaufend, deshalb zählt je Dateiname nur die neueste Datei.
+  ads: { prefix: 'Sponsored_Products', stateKey: 'drive-import-ads', label: 'Werbebericht', parse: parseAdsWorkbook, get: getAds, save: saveAds, merge: mergeAds, multi: true, multiScript: 7, latestPerName: true },
   // Werbebericht aus der US-Werbekonsole (amazon.com): Datei in Drive mit „US_“ vor dem Namen ablegen.
   // optional: fehlt die Datei oder ist das Apps Script älter als Version 4, gilt das nicht als Fehler.
   // Erkannt werden „US_Sponsored_Products…“ und „Sponsored_Products…_US.csv/.xlsx“ (ab Apps Script Version 5).
@@ -107,7 +109,7 @@ export async function importFromDrive({ kind = 'sales', force = false, timeoutMs
       await setJSON(k.stateKey, next)
       return { configured: true, kind, unchanged: true, ...next }
     }
-    const { rows, sheetsUsed, headers } = k.parse(readSheets(Buffer.from(body.data, 'base64'), body.name))
+    const { rows, sheetsUsed, headers } = k.parse(readSheets(Buffer.from(body.data, 'base64'), body.name), { fileName: body.name })
     if (!rows.length) {
       const cols = (headers?.[0] || []).slice(0, 14).join(', ')
       throw new Error(`${body.name}: keine Daten erkannt${cols ? ` – unbekanntes Spaltenformat (${cols} …)` : ''}`)
@@ -138,7 +140,8 @@ const fileKey = (f) => `${f.id}@${f.modifiedTime}`
  * Reicht die Zeit nicht für alle, bleiben die übrigen als „pending“ für den nächsten Lauf.
  */
 export async function importList(k, kind, body, state, checkedAt, { fetchFile, deadline, force = false, saveState = setJSON }) {
-  const listed = [...body.files].sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)))
+  let listed = [...body.files].sort((a, b) => String(a.modifiedTime).localeCompare(String(b.modifiedTime)))
+  if (k.latestPerName) listed = listed.filter((f, i) => !listed.slice(i + 1).some((g) => g.name === f.name))
   if (!listed.length) {
     const next = { ...state, checkedAt, error: null, notFound: true, needsScript: null, needsMultiScript: null, pending: 0 }
     await saveState(k.stateKey, next)
@@ -168,7 +171,7 @@ export async function importList(k, kind, body, state, checkedAt, { fetchFile, d
       seen.add(fileKey(f))
       continue
     }
-    const { rows, sheetsUsed: used, headers } = k.parse(readSheets(Buffer.from(file.data, 'base64'), f.name))
+    const { rows, sheetsUsed: used, headers } = k.parse(readSheets(Buffer.from(file.data, 'base64'), f.name), { fileName: f.name })
     if (rows.length) {
       existing ??= await k.get()
       const r = k.merge(existing, rows)
@@ -204,13 +207,17 @@ export async function importList(k, kind, body, state, checkedAt, { fetchFile, d
   return { configured: true, kind, imported: importedFiles.length > 0, ...next, added, replaced, name }
 }
 
-/** KDP-Bericht und Werbeberichte (DE und USA) parallel abholen. */
+/** KDP-Bericht und Werbeberichte aller Länder abholen. */
 export async function importAllFromDrive(opts = {}) {
   if (!driveConfigured()) return { configured: false }
-  // Werbeberichte nacheinander, weil beide in dieselbe Liste „ads“ schreiben
+  const started = Date.now()
+  const { timeoutMs = 8000 } = opts
+  // Werbeberichte nacheinander, weil beide in dieselbe Liste „ads“ schreiben. USA zuerst: Reicht die Zeit danach nicht für alle
+  // übrigen Länder, bleiben deren Dateien als „pending“ für den nächsten Lauf stehen.
   const [sales, ads] = await Promise.all([
     importFromDrive({ ...opts, kind: 'sales' }),
-    importFromDrive({ ...opts, kind: 'ads' }).then(async (ads) => [ads, await importFromDrive({ ...opts, kind: 'adsUs' })]),
+    importFromDrive({ ...opts, kind: 'adsUs' }).then(async (us) =>
+      [await importFromDrive({ ...opts, kind: 'ads', timeoutMs: Math.max(2500, started + timeoutMs - Date.now()) }), us]),
   ])
   return { configured: true, sales, ads: ads[0], adsUs: ads[1] }
 }

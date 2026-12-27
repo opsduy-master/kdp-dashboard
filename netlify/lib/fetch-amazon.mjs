@@ -24,14 +24,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const enc = encodeURIComponent
 
 export function isBlocked(html) {
-  return /validateCaptcha|Geben Sie die angezeigten Zeichen|Enter the characters you see below|api-services-support@amazon\.com|To discuss automated access to Amazon data/i.test(html)
+  return /validateCaptcha|Geben Sie die angezeigten Zeichen|Enter the characters you see below|Introduce los caracteres que ves|Saisissez les caractères que vous voyez|api-services-support@amazon\.com|To discuss automated access to Amazon data/i.test(html)
 }
 
 /** Konfigurierter Scraping-Dienst (per Umgebungsvariable), sonst null. */
-// Anfragen laufen über Privat-IPs im Land des Marktplatzes (amazon.de → de, amazon.com → us)
+// Anfragen laufen über Privat-IPs im Land des Marktplatzes (amazon.de → de, amazon.com → us, amazon.co.uk → gb)
 export function proxyProvider(env = process.env) {
   const cc = (u) => marketplaceForUrl(u).country
-  if (env.SCRAPERAPI_KEY) return { name: 'ScraperAPI', url: (u) => `https://api.scraperapi.com/?api_key=${enc(env.SCRAPERAPI_KEY)}&country_code=${cc(u)}&url=${enc(u)}` }
+  if (env.SCRAPERAPI_KEY) return { name: 'ScraperAPI', url: (u) => `https://api.scraperapi.com/?api_key=${enc(env.SCRAPERAPI_KEY)}&country_code=${cc(u) === 'gb' ? 'uk' : cc(u)}&url=${enc(u)}` } // ScraperAPI nennt Großbritannien „uk“
   if (env.SCRAPINGBEE_KEY) return { name: 'ScrapingBee', url: (u) => `https://app.scrapingbee.com/api/v1/?api_key=${enc(env.SCRAPINGBEE_KEY)}&premium_proxy=true&country_code=${cc(u)}&render_js=false&url=${enc(u)}` }
   if (env.SCRAPEDO_TOKEN) return { name: 'Scrape.do', url: (u) => `https://api.scrape.do/?token=${enc(env.SCRAPEDO_TOKEN)}&geoCode=${cc(u)}&url=${enc(u)}` }
   if (env.SCRAPER_URL_TEMPLATE) return { name: 'Proxy', url: (u) => env.SCRAPER_URL_TEMPLATE.replace('{url}', enc(u)) }

@@ -1,4 +1,5 @@
-import { currencyForMarketplace, guessBookForCampaign, parseAdsWorkbook, parseKdpWorkbook } from './kdp-parser.js'
+import { guessBookForCampaign, parseAdsWorkbook, parseKdpWorkbook } from './kdp-parser.js'
+import { LANGUAGES, MARKETS, adMarket, bookLanguage, bookListings, marketFromName, marketKey } from './markets.js'
 
 const $ = (sel) => document.querySelector(sel)
 const TOKEN_KEY = 'kdp-dashboard-token'
@@ -18,6 +19,8 @@ const state = {
   data: null,
   days: prefs.days ?? 30,
   marketplace: prefs.marketplace ?? 'all',
+  view: prefs.view === 'all' ? 'all' : 'language', // Büchertabelle: nach Sprache gruppiert oder Gesamtübersicht
+  chartLanguage: LANGUAGES[prefs.chartLanguage] ? prefs.chartLanguage : 'all',
   selected: null,
   charts: {},
 }
@@ -43,11 +46,10 @@ const isoDay = (d) => {
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`
 }
 // ---------- Marktplätze & Währungen ----------
-const MARKETS = {
-  de: { label: 'amazon.de', host: 'www.amazon.de', flag: '🇩🇪' },
-  com: { label: 'amazon.com', host: 'www.amazon.com', flag: '🇺🇸' },
-}
-const marketOf = (book) => MARKETS[book?.marketplace] || MARKETS.de
+const marketOf = (x) => MARKETS[marketKey(x?.marketplace)]
+const allListings = () => state.data.books.flatMap(bookListings)
+/** Sprachen, zu denen es Bücher gibt, in fester Reihenfolge. */
+const usedLanguages = () => Object.keys(LANGUAGES).filter((l) => state.data.books.some((b) => bookLanguage(b) === l))
 
 /** Kurs „Einheiten pro 1 EUR“ (EZB), z. B. USD 1,08. */
 const fxRate = (cur) => (!cur || cur === 'EUR' ? 1 : state.data?.fx?.rates?.[cur] || null)
@@ -84,6 +86,7 @@ $('#login-form').addEventListener('submit', async (e) => {
 })
 
 // ---------- Daten ableiten ----------
+/** key: ASIN (Hauptmarktplatz) oder „ASIN@uk“ (weiterer Marktplatz), siehe bookListings(). */
 function latestOf(asin) {
   const { status, histories } = state.data
   const h = histories[asin] || []
@@ -115,8 +118,8 @@ function idToBook() {
   return map
 }
 
-// Buchpreise auf amazon.de enthalten 7 % MwSt., auf amazon.com sind sie ohne Steuer angegeben
-const VAT_IN_PRICE = { de: 0.07, com: 0 }
+// Buchpreise auf amazon.de enthalten 7 % MwSt., auf amazon.com und amazon.co.uk keine; Spanien 4 %, Frankreich 5,5 % (jeweils Buchsatz)
+const VAT_IN_PRICE = { de: 0.07, com: 0, uk: 0, es: 0.04, fr: 0.055 }
 
 /** Aktueller Amazon-Preis (ohne Steuer, in EUR) der Ausgabe einer Verkaufszeile – nur als Schätzung für ältere Importe ohne Preisspalte. */
 function estimatedUnitPriceEur(row, owner) {
@@ -166,13 +169,20 @@ function sumSales(rows) {
 }
 
 // ---------- Werbung ----------
+/** Werbezeilen des gewählten Marktplatzes (bei „Alle“: sämtliche). */
+function adsInMarket() {
+  const all = state.data.ads || []
+  if (state.marketplace === 'all') return all
+  const key = marketFromName(state.marketplace)
+  return key ? all.filter((r) => adMarket(r) === key) : []
+}
 function filteredAds({ from = rangeStart(), to = null } = {}) {
-  return (state.data.ads || []).filter((r) => (!from || r.date >= from) && (!to || r.date <= to))
+  return adsInMarket().filter((r) => (!from || r.date >= from) && (!to || r.date <= to))
 }
 
 const AD_FIELDS = ['impressions', 'clicks', 'spend', 'sales', 'orders', 'units', 'kenp', 'kenpRoyalty']
 const AD_MONEY = new Set(['spend', 'sales', 'kenpRoyalty'])
-/** Summiert Werbezeilen. Eine Währung → Beträge in dieser Währung; gemischt (DE + USA) → alles in EUR umgerechnet. */
+/** Summiert Werbezeilen. Eine Währung → Beträge in dieser Währung; gemischt (z. B. DE + USA) → alles in EUR umgerechnet. */
 function sumAds(rows) {
   const out = Object.fromEntries(AD_FIELDS.map((f) => [f, 0]))
   const currencies = new Set(rows.map((r) => r.currency || 'EUR'))
@@ -211,17 +221,20 @@ function acosVsBreakEven(a, be) {
   if (v == null || be == null) return acosText(a)
   return `<span class="${v <= be ? 'good' : 'bad'}" title="${v <= be ? 'unter' : 'über'} Break-even (${pct(be)})">${pct(v)}</span>`
 }
-/** Werbezeilen eines Marktplatzes (über die Währung: EUR = amazon.de, USD = amazon.com). */
-const adsForCurrency = (rows, cur) => (cur ? rows.filter((r) => (r.currency || 'EUR') === cur) : rows)
-const selectedCurrency = () => (state.marketplace === 'all' ? null : currencyForMarketplace(state.marketplace) || null)
 /** Organisch = alle Einheiten laut KDP minus über Werbeklicks verkaufte Einheiten (14 Tage nach Klick, daher Näherung). */
 const organicUnits = (units, adUnits) => Math.max(0, units - adUnits)
 
 const bookName = (b) => b.label || latestOf(b.asin)?.title || b.asin
-/** Vorschlag nur aus Büchern des passenden Marktplatzes: „… [US]“ → amazon.com, sonst amazon.de. */
+/** Name mit Sprache für Auswahllisten, damit sich gleichnamige Ausgaben unterscheiden lassen. */
+const bookOption = (b) => `${bookName(b)} (${LANGUAGES[bookLanguage(b)].short})`
+const bookOptions = (sel) => state.data.books.map((b) => `<option value="${b.asin}" ${b.asin === sel ? 'selected' : ''}>${esc(bookOption(b))}</option>`).join('')
+/** Vorschlag nur aus Büchern, die auf dem Marktplatz der Kampagne geführt werden: „… [US]“ → amazon.com, ohne Kürzel → amazon.de. */
 function campaignGuess(campaign) {
-  const mp = /\[US\]$/.test(campaign) ? 'com' : 'de'
-  const books = state.data.books.filter((b) => (b.marketplace || 'de') === mp)
+  const mp = adMarket({ campaign })
+  if (!mp) return null
+  const listed = state.data.books.filter((b) => bookListings(b).some((l) => l.marketplace === mp))
+  // Marktplatz beim Buch noch nicht eingetragen → Bücher in der Sprache des Landes
+  const books = listed.length ? listed : state.data.books.filter((b) => bookLanguage(b) === MARKETS[mp].language)
   return guessBookForCampaign(campaign.replace(/\s*\[[A-Z]{2}\]$/, ''), books.map((b) => ({ asin: b.asin, name: `${b.label || ''} ${latestOf(b.asin)?.title || ''}` })))
 }
 
@@ -306,6 +319,7 @@ function render() {
   renderTable()
   renderUnmapped()
   renderAds()
+  renderChartLanguages()
   renderCharts()
   $('#empty').hidden = books.length > 0
   const d = state.data.drive || {}
@@ -341,11 +355,11 @@ function renderKpis() {
     const old = snapshotBefore(b.asin, 7 * DAY)
     return old?.reviews != null ? s + old.reviews : s
   }, 0)
-  const best = latest.filter((x) => x.l.bsr).sort((a, b) => a.l.bsr - b.l.bsr)[0]
+  const best = allListings().map((b) => ({ b, l: latestOf(b.key) })).filter((x) => x.l?.bsr).sort((a, b) => a.l.bsr - b.l.bsr)[0]
   const fx = state.data.fx || {}
-  const usd = fx.rates?.USD
-  const fxNote = Object.keys(cur.royalty).some((c) => c !== 'EUR') && usd
-    ? `<span class="muted small">1 € = ${nf.format(usd)} $ (EZB${fx.date ? ` ${new Date(fx.date).toLocaleDateString('de-DE')}` : ''})</span>` : ''
+  const fxUsed = [['USD', '$'], ['GBP', '£']].filter(([c]) => cur.royalty[c] && fx.rates?.[c]).map(([c, sign]) => `${nf.format(fx.rates[c])} ${sign}`)
+  const fxNote = fxUsed.length
+    ? `<span class="muted small">1 € = ${fxUsed.join(' = ')} (EZB${fx.date ? ` ${new Date(fx.date).toLocaleDateString('de-DE')}` : ''})</span>` : ''
   const periodLabel = state.days ? `letzte ${state.days === 365 ? '12 Monate' : state.days + ' Tage'}` : 'gesamt'
   const vsPrev = prev ? ' ggü. Vorperiode' : ''
 
@@ -353,28 +367,26 @@ function renderKpis() {
   const ads = sumAds(filteredAds())
   const prevAds = prev ? sumAds(filteredAds({ from: isoDay(Date.now() - (2 * state.days - 1) * DAY), to: isoDay(Date.now() - state.days * DAY) })) : null
 
-  // TACoS: bei gewähltem Marktplatz nur dessen Werbung
-  const mpCur = selectedCurrency()
-  const tAds = mpCur ? sumAds(adsForCurrency(filteredAds(), mpCur)) : ads
-  const tPrevAds = prev ? (mpCur ? sumAds(adsForCurrency(filteredAds({ from: isoDay(Date.now() - (2 * state.days - 1) * DAY), to: isoDay(Date.now() - state.days * DAY) }), mpCur)) : prevAds) : null
-  const tNow = tacos(tAds.spendEur, cur.revenueEur)
-  const tPrev = prev && tPrevAds ? tacos(tPrevAds.spendEur, prev.revenueEur) : null
-  const perMarket = mpCur ? [] : [['EUR', '🇩🇪 DE'], ['USD', '🇺🇸 US']].map(([c, label]) => {
-    const s = sumSales(filteredSales().filter((r) => (r.currency || 'EUR') === c))
-    const a = sumAds(adsForCurrency(filteredAds(), c))
-    return s.revenueEur > 0 || a.spendEur > 0 ? `${label} ${tacosText(a.spendEur, s.revenueEur)}` : null
+  const tNow = tacos(ads.spendEur, cur.revenueEur)
+  const tPrev = prev ? tacos(prevAds.spendEur, prev.revenueEur) : null
+  // TACoS je Marktplatz, nur wo auch Werbung läuft
+  const perMarket = state.marketplace !== 'all' ? [] : Object.entries(MARKETS).map(([key, m]) => {
+    const a = sumAds(filteredAds().filter((r) => adMarket(r) === key))
+    if (!(a.spendEur > 0)) return null
+    const s = sumSales(filteredSales().filter((r) => marketFromName(r.marketplace) === key))
+    return `<span class="nowrap">${m.flag} ${m.short} ${tacosText(a.spendEur, s.revenueEur)}</span>`
   }).filter(Boolean)
   const pp = (v) => `${nf1.format(v * 100)} Pp.`
   const tacosTile = !hasAds ? [] : [{
-    label: `TACoS · ${periodLabel}`, value: tacosText(tAds.spendEur, cur.revenueEur),
+    label: `TACoS · ${periodLabel}`, value: tacosText(ads.spendEur, cur.revenueEur),
     sub: [
-      `Werbekosten ${money(tAds.spendEur)} ÷ Umsatz ${money(cur.revenueEur)}`,
+      `Werbekosten ${money(ads.spendEur)} ÷ Umsatz ${money(cur.revenueEur)}`,
       perMarket.length > 1 ? perMarket.join(' · ') : '',
       cur.estimatedEur > 0.5 ? `<span class="muted small" title="Für ältere Importe ohne Preisspalte mit dem aktuellen Amazon-Preis (ohne MwSt.) geschätzt">davon ${money(cur.estimatedEur)} Umsatz geschätzt</span>` : '',
       tNow != null && tPrev != null ? deltaHtml(tNow - tPrev, { goodWhenNegative: true, fmt: pp }) + vsPrev : '',
     ].filter(Boolean).join('<br>'),
   }]
-  const adUnits = tAds.units || 0
+  const adUnits = ads.units || 0
   const organicTile = !hasAds ? [] : [{
     label: `Organischer Anteil · ${periodLabel}`,
     value: cur.units > 0 ? `${nf.format(Math.round(organicUnits(cur.units, adUnits) / cur.units * 100))} %` : '–',
@@ -386,7 +398,7 @@ function renderKpis() {
     {
       label: `Werbekosten · ${periodLabel}`, value: money(ads.spend, ads.currency),
       sub: [`ACOS ${acosText(ads)} · ${fmtNum(ads.clicks)} Klicks · ${fmtNum(ads.orders)} Bestellungen`,
-        ads.mixed ? '<span class="muted small">amazon.de + amazon.com, USD in EUR umgerechnet</span>' : '',
+        ads.mixed ? '<span class="muted small">mehrere Marktplätze, Fremdwährungen in EUR umgerechnet</span>' : '',
         prevAds ? deltaHtml(ads.spendEur - prevAds.spendEur, { goodWhenNegative: true, fmt: (v) => money(v) }) + vsPrev : ''].filter(Boolean).join('<br>'),
     },
     {
@@ -411,7 +423,7 @@ function renderKpis() {
     },
     {
       label: 'Bester BSR', value: best ? `#${fmtNum(best.l.bsr)}` : '–',
-      sub: best ? `${esc(best.b.label || best.l.title || best.b.asin)} · ${marketOf(best.b).label}` : 'noch keine Daten',
+      sub: best ? `${esc(bookName(state.data.books.find((b) => b.asin === best.b.asin)))} · ${marketOf(best.b).label}` : 'noch keine Daten',
     },
   ]
   $('#kpis').innerHTML = tiles.map((t) =>
@@ -453,6 +465,7 @@ function stars(r) {
 /** Sortierwert je Spalte (data-sort im Tabellenkopf). null = kein Wert → landet immer am Ende. */
 const SORT_COLUMNS = {
   title: ({ b, l }) => b.label || l.title || b.asin,
+  language: ({ b }) => Object.keys(LANGUAGES).indexOf(bookLanguage(b)),
   price: ({ b, l }) => { const p = displayPrice(b, l); return p ? toEur(p.price, l.currency || 'EUR') : null },
   rating: ({ l }) => l.rating,
   reviews: ({ l }) => l.reviews,
@@ -508,43 +521,78 @@ for (const th of document.querySelectorAll('#books-table th[data-sort]')) {
   })
 }
 
-function renderTable() {
-  const { books, status } = state.data
-  const owner = idToBook()
-  const salesByBook = new Map()
-  for (const r of filteredSales()) {
-    const asin = owner.get(r.id)
-    if (!asin) continue
-    if (!salesByBook.has(asin)) salesByBook.set(asin, [])
-    salesByBook.get(asin).push(r)
-  }
+/** Kennzahlen einer Buch- oder Gruppenzeile aus Verkaufs- und Werbezeilen. */
+function rowStats({ sales, ads, allSales, week }) {
+  return { s: sumSales(sales), a: ads.length ? sumAds(ads) : null, be: breakEven(sumSales(allSales)), w: week }
+}
 
+/** Zellen Einheiten … Ergebnis (gleich für Buch-, Marktplatz- und Summenzeilen). */
+function metricCells({ s, a, be, w }, { compact = false } = {}) {
+  const rt = royaltyText(s.royalty)
+  if (compact) rt.rest = '' // Summenzeilen: nur der EUR-Betrag, Fremdwährungen stehen bei den Büchern
+  return `
+      <td class="num">${fmtNum(s.units)}${a && s.units > 0 ? `<br><span class="muted small nowrap" title="Organisch = Einheiten laut KDP minus Einheiten über Werbeklicks">${fmtNum(organicUnits(s.units, a.units))} org. · ${fmtNum(Math.min(a.units, s.units))} Werb.</span>` : ''}</td>
+      <td class="num">${fmtNum(w.now)}<br><span class="nowrap" title="letzte 7 Tage ggü. den 7 Tagen davor (${fmtNum(w.prev)})">${deltaHtml(w.now - w.prev)} <span class="muted small">Vorw.</span></span></td>
+      <td class="num">${nf1.format(w.now / 7)}<br><span class="nowrap" title="Ø der 7 Tage davor: ${nf1.format(w.prev / 7)}">${deltaHtml((w.now - w.prev) / 7, { fmt: (v) => nf1.format(v) })} <span class="muted small">Vorw.</span></span></td>
+      <td class="num">${rt.main}${rt.rest ? `<br><span class="muted small">${rt.rest.split(' · ').map((x) => `<span class="nowrap">${x}</span>`).join('<br>')}</span>` : ''}</td>
+      <td class="num">${a ? `${fmtNum(a.impressions)}<br><span class="muted small nowrap">${fmtNum(a.clicks)} Klicks · CTR ${pct(ctr(a))}</span>` : '–'}</td>
+      <td class="num">${a ? moneyEur(a.spend, a.currency) : '–'}</td>
+      <td class="num">${a ? acosVsBreakEven(a, be) : '–'}</td>
+      <td class="num">${be != null ? pct(be) : '–'}</td>
+      <td class="num">${a ? tacosText(a.spendEur, s.revenueEur) : '–'}</td>
+      <td class="num">${a ? `<span class="${s.eur - a.spendEur >= 0 ? 'good' : 'bad'}">${money(s.eur - a.spendEur)}</span>` : '–'}</td>`
+}
+
+/** Zellen Preis … Top-Kategorie einer Produktseite. */
+function listingCells(b, l, key) {
+  const d24 = snapshotBefore(key, 20 * 3600 * 1000)
+  const d7 = snapshotBefore(key, 7 * DAY)
+  const top = (l.subRanks || [])[0]
+  return `
+      <td class="num">${priceCell(b, l)}</td>
+      <td class="num">${l.rating != null ? `${nf1.format(l.rating)} ${stars(l.rating)}` : '–'}</td>
+      <td class="num">${fmtNum(l.reviews)}<br>${d7 && l.reviews != null && d7.reviews != null ? `<span class="nowrap">${deltaHtml(l.reviews - d7.reviews)} <span class="muted small">7 T.</span></span>` : ''}</td>
+      <td class="num"><strong>${l.bsr ? '#' + fmtNum(l.bsr) : '–'}</strong><br>${d24 && l.bsr && d24.bsr ? `<span class="nowrap">${deltaHtml(l.bsr - d24.bsr, { goodWhenNegative: true })} <span class="muted small">24 h</span></span>` : ''}</td>
+      <td class="cat">${top ? `#${fmtNum(top.rank)} in ${esc(top.category)}` : '–'}</td>`
+}
+
+function statusCell(key) {
+  const st = state.data.status[key] || {}
+  return `<td><span class="small">${rel(st.lastSuccess)}</span>${st.lastError ? `<br><span class="status-err" title="${esc(st.lastError)}">⚠ ${esc(shortError(st.lastError))}</span>` : ''}${st.queued ? '<br><span class="muted small">⏳ wird im Hintergrund erneut versucht</span>' : ''}</td>`
+}
+
+const marketBadge = (l) => `<span class="badge market" title="${marketOf(l).label}">${marketOf(l).flag} ${marketOf(l).label.replace('amazon', '')}</span>`
+
+function renderTable() {
+  const { books } = state.data
+  const owner = idToBook()
   // Break-even aus allen importierten Verkäufen (Marge ist über die Zeit stabil), 7 Tage vs. Vorwoche unabhängig vom Zeitraum
-  const byBookAll = new Map()
-  const week = new Map()
   const w1 = isoDay(Date.now() - 6 * DAY)
   const w0 = isoDay(Date.now() - 13 * DAY)
-  for (const r of state.data.sales) {
-    const asin = owner.get(r.id)
-    if (!asin) continue
-    if (!byBookAll.has(asin)) byBookAll.set(asin, [])
-    byBookAll.get(asin).push(r)
-    if (state.marketplace !== 'all' && r.marketplace !== state.marketplace) continue
-    if (r.date < w0) continue
-    const w = week.get(asin) || { now: 0, prev: 0 }
-    if (r.date >= w1) w.now += r.units
-    else w.prev += r.units
-    week.set(asin, w)
-  }
-
+  const inRange = new Set(filteredSales())
   const adsBook = adsByBook()
+  const byBook = new Map(books.map((b) => [b.asin, []]))
+  for (const r of state.data.sales) byBook.get(owner.get(r.id))?.push(r)
+
+  /** Kennzahlen eines Buchs, optional nur für einen Marktplatz. */
+  const parts = (asin, market = null) => {
+    const allSales = byBook.get(asin).filter((r) => !market || marketFromName(r.marketplace) === market)
+    const week = { now: 0, prev: 0 }
+    for (const r of allSales) {
+      if (r.date < w0 || (state.marketplace !== 'all' && r.marketplace !== state.marketplace)) continue
+      week[r.date >= w1 ? 'now' : 'prev'] += r.units
+    }
+    return { allSales, week, sales: allSales.filter((r) => inRange.has(r)), ads: (adsBook.get(asin) || []).filter((r) => !market || adMarket(r) === market) }
+  }
+  /** Summe mehrerer Bücher. */
+  const total = (rows) => rowStats({
+    sales: rows.flatMap((r) => r.p.sales), ads: rows.flatMap((r) => r.p.ads), allSales: rows.flatMap((r) => r.p.allSales),
+    week: { now: rows.reduce((n, r) => n + r.w.now, 0), prev: rows.reduce((n, r) => n + r.w.prev, 0) },
+  })
+
   const rows = books.map((b, i) => {
-    const a = adsBook.has(b.asin) ? sumAds(adsBook.get(b.asin)) : null
-    const be = breakEven(sumSales(byBookAll.get(b.asin) || []))
-    const w = week.get(b.asin) || { now: 0, prev: 0 }
-    const l = latestOf(b.asin) || {}
-    const s = sumSales(salesByBook.get(b.asin) || [])
-    return { b, i, a, be, w, l, s }
+    const p = parts(b.asin)
+    return { b, i, p, l: latestOf(b.asin) || {}, ...rowStats(p) }
   })
   const col = SORT_COLUMNS[state.sort?.key]
   if (col) {
@@ -563,73 +611,77 @@ function renderTable() {
   }
   renderSortHeaders()
 
-  $('#books-table tbody').innerHTML = rows.map(({ b, i, a, be, w, l, s }) => {
-    const st = status[b.asin] || {}
-    const d24 = snapshotBefore(b.asin, 20 * 3600 * 1000)
-    const d7 = snapshotBefore(b.asin, 7 * DAY)
-    const rt = royaltyText(s.royalty)
-    const title = b.label || l.title || b.asin
-    const top = (l.subRanks || [])[0]
-    return `<tr data-asin="${b.asin}" class="${state.selected === b.asin ? 'selected' : ''}">
+  const bookRow = (r) => {
+    const { b, i, l } = r
+    const [main, ...extra] = bookListings(b)
+    const selected = state.selected === b.asin ? 'selected' : ''
+    return `<tr data-asin="${b.asin}" class="${selected}">
       <td><div class="book-cell">
         ${l.image ? `<img src="${esc(l.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="ph"></div>'}
         <div>
-          <div class="book-title"><span class="swatch" style="background:${seriesColor(i)}"></span>${esc(title)}</div>
-          <div class="book-meta"><span class="badge market" title="${marketOf(b).label}">${marketOf(b).flag} ${marketOf(b).label.replace('amazon', '')}</span> <a href="https://${marketOf(b).host}/dp/${b.asin}" target="_blank" rel="noopener noreferrer">${b.asin}</a>${l.format ? ' · ' + esc(l.format) : ''}</div>
+          <div class="book-title"><span class="swatch" style="background:${seriesColor(i)}"></span>${esc(bookName(b))}</div>
+          <div class="book-meta">${marketBadge(main)} <a href="https://${marketOf(main).host}/dp/${b.asin}" target="_blank" rel="noopener noreferrer">${b.asin}</a>${l.format ? ' · ' + esc(l.format) : ''}</div>
         </div></div></td>
-      <td class="num">${priceCell(b, l)}</td>
-      <td class="num">${l.rating != null ? `${nf1.format(l.rating)} ${stars(l.rating)}` : '–'}</td>
-      <td class="num">${fmtNum(l.reviews)}<br>${d7 && l.reviews != null && d7.reviews != null ? `<span class="nowrap">${deltaHtml(l.reviews - d7.reviews)} <span class="muted small">7 T.</span></span>` : ''}</td>
-      <td class="num"><strong>${l.bsr ? '#' + fmtNum(l.bsr) : '–'}</strong><br>${d24 && l.bsr && d24.bsr ? `<span class="nowrap">${deltaHtml(l.bsr - d24.bsr, { goodWhenNegative: true })} <span class="muted small">24 h</span></span>` : ''}</td>
-      <td class="cat">${top ? `#${fmtNum(top.rank)} in ${esc(top.category)}` : '–'}</td>
-      <td class="num">${fmtNum(s.units)}${a && s.units > 0 ? `<br><span class="muted small nowrap" title="Organisch = Einheiten laut KDP minus Einheiten über Werbeklicks">${fmtNum(organicUnits(s.units, a.units))} org. · ${fmtNum(Math.min(a.units, s.units))} Werb.</span>` : ''}</td>
-      <td class="num">${fmtNum(w.now)}<br><span class="nowrap" title="letzte 7 Tage ggü. den 7 Tagen davor (${fmtNum(w.prev)})">${deltaHtml(w.now - w.prev)} <span class="muted small">Vorw.</span></span></td>
-      <td class="num">${nf1.format(w.now / 7)}<br><span class="nowrap" title="Ø der 7 Tage davor: ${nf1.format(w.prev / 7)}">${deltaHtml((w.now - w.prev) / 7, { fmt: (v) => nf1.format(v) })} <span class="muted small">Vorw.</span></span></td>
-      <td class="num">${rt.main}${rt.rest ? `<br><span class="muted small nowrap">${rt.rest}</span>` : ''}</td>
-      <td class="num">${a ? `${fmtNum(a.impressions)}<br><span class="muted small nowrap">${fmtNum(a.clicks)} Klicks · CTR ${pct(ctr(a))}</span>` : '–'}</td>
-      <td class="num">${a ? moneyEur(a.spend, a.currency) : '–'}</td>
-      <td class="num">${a ? acosVsBreakEven(a, be) : '–'}</td>
-      <td class="num">${be != null ? pct(be) : '–'}</td>
-      <td class="num">${a ? tacosText(a.spendEur, s.revenueEur) : '–'}</td>
-      <td class="num">${a ? `<span class="${s.eur - a.spendEur >= 0 ? 'good' : 'bad'}">${money(s.eur - a.spendEur)}</span>` : '–'}</td>
-      <td><span class="small">${rel(st.lastSuccess)}</span>${st.lastError ? `<br><span class="status-err" title="${esc(st.lastError)}">⚠ ${esc(shortError(st.lastError))}</span>` : ''}${st.queued ? '<br><span class="muted small">⏳ wird im Hintergrund erneut versucht</span>' : ''}</td>
+      <td class="col-lang">${LANGUAGES[bookLanguage(b)].label}</td>${listingCells(b, l, b.asin)}${metricCells(r)}
+      ${statusCell(b.asin)}
       <td><button class="btn icon" data-edit="${b.asin}" title="Bearbeiten" aria-label="Bearbeiten">✎</button><button class="btn icon" data-del="${b.asin}" title="Entfernen" aria-label="Entfernen">✕</button></td>
-    </tr>`
-  }).join('')
+    </tr>` + extra.map((x) => `<tr data-asin="${b.asin}" class="listing-row ${selected}">
+      <td><div class="listing-cell"><span class="muted" title="in der Buchzeile darüber bereits enthalten">↳ davon</span> ${marketBadge(x)}
+        <a href="https://${marketOf(x).host}/dp/${b.asin}" target="_blank" rel="noopener noreferrer">Seite öffnen</a></div></td>
+      <td class="col-lang"></td>${listingCells(b, latestOf(x.key) || {}, x.key)}${metricCells(rowStats(parts(b.asin, x.marketplace)))}
+      ${statusCell(x.key)}<td></td>
+    </tr>`).join('')
+  }
+  const sumRow = (label, group, cls) => `<tr class="${cls}">
+      <th scope="${cls === 'group-row' ? 'rowgroup' : 'row'}">${label} <span class="muted small">${group.length} ${group.length === 1 ? 'Buch' : 'Bücher'}</span></th>
+      <td class="col-lang"></td><td colspan="5"></td>${metricCells(total(group), { compact: true })}<td colspan="2"></td></tr>`
+
+  $('#books-table').classList.toggle('grouped', state.view === 'language')
+  document.querySelectorAll('#view button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.view === state.view)))
+  $('#books-table tbody').innerHTML = (state.view === 'language'
+    ? usedLanguages().map((lang) => {
+      const group = rows.filter((r) => bookLanguage(r.b) === lang)
+      return sumRow(LANGUAGES[lang].label, group, 'group-row') + group.map(bookRow).join('')
+    }).join('')
+    : rows.map(bookRow).join('')) + (rows.length > 1 ? sumRow('Alle Sprachen', rows, 'total-row') : '')
 }
+
+/** Marktplatz mit den meisten Einheiten einer nicht zugeordneten ID. */
+const topMarket = (g) => Object.entries(g.markets).sort((a, b) => b[1] - a[1])[0]?.[0] || ''
 
 function renderUnmapped() {
   const owner = idToBook()
   const groups = new Map()
   for (const r of state.data.sales) {
     if (owner.has(r.id)) continue
-    const g = groups.get(r.id) || { id: r.id, title: r.title, units: 0 }
+    const g = groups.get(r.id) || { id: r.id, title: r.title, units: 0, markets: {} }
     g.units += r.units
+    g.markets[r.marketplace] = (g.markets[r.marketplace] || 0) + r.units
     g.title ||= r.title
     groups.set(r.id, g)
   }
   if (!groups.size || !state.data.books.length) { $('#unmapped').innerHTML = ''; return }
-  const opts = state.data.books.map((b) => `<option value="${b.asin}">${esc(b.label || latestOf(b.asin)?.title || b.asin)}</option>`).join('')
   $('#unmapped').innerHTML = `<div class="unmapped">
     <strong class="small">Nicht zugeordnete IDs aus dem KDP-Report</strong>
-    <span class="muted small">(z. B. ISBN des Taschenbuchs oder eBook-ASIN), bitte einem Buch zuordnen:</span>
+    <span class="muted small">(z. B. ISBN des Taschenbuchs oder eBook-ASIN), bitte einem Buch zuordnen oder als neues Buch anlegen:</span>
     <ul>${[...groups.values()].map((g) => `<li>
-      <code>${esc(g.id)}</code> ${esc(g.title)} <span class="muted">(${fmtNum(g.units)} Einh. gesamt)</span>
-      <select data-map-select="${esc(g.id)}">${opts}</select>
-      <button class="btn" data-map="${esc(g.id)}">Zuordnen</button></li>`).join('')}</ul></div>`
+      <code>${esc(g.id)}</code> ${esc(g.title)} <span class="muted">(${fmtNum(g.units)} Einh. gesamt${topMarket(g) ? `, meist ${esc(topMarket(g))}` : ''})</span>
+      <select data-map-select="${esc(g.id)}" aria-label="Buch für ${esc(g.id)}">${bookOptions()}</select>
+      <button class="btn" data-map="${esc(g.id)}">Zuordnen</button>${/^B[A-Z0-9]{9}$/.test(g.id) ? `
+      <button class="btn" data-new-book="${esc(g.id)}" data-market="${marketFromName(topMarket(g)) || ''}">Als neues Buch</button>` : ''}</li>`).join('')}</ul></div>`
 }
 
 function renderAds() {
-  const all = state.data.ads || []
-  $('#ads-card').hidden = all.length === 0
-  if (!all.length) return
+  $('#ads-card').hidden = !(state.data.ads || []).length
+  if (!(state.data.ads || []).length) return
+  const all = adsInMarket()
   const rows = filteredAds()
   const dates = all.map((r) => r.date)
-  $('#ads-sub').textContent = `Daten vom ${new Date(dates[0]).toLocaleDateString('de-DE')} bis ${new Date(dates[dates.length - 1]).toLocaleDateString('de-DE')} · Umsatz und Bestellungen laut Amazon Ads (14 Tage nach Klick)`
+  $('#ads-sub').textContent = !all.length ? `Keine Werbedaten für ${state.marketplace}` : `Daten vom ${new Date(dates[0]).toLocaleDateString('de-DE')} bis ${new Date(dates[dates.length - 1]).toLocaleDateString('de-DE')} · Umsatz und Bestellungen laut Amazon Ads (14 Tage nach Klick)`
 
   const map = state.data.adsMap || {}
   const opts = (sel) => `<option value="">– nicht zugeordnet –</option>` +
-    state.data.books.map((b) => `<option value="${b.asin}" ${b.asin === sel ? 'selected' : ''}>${esc(bookName(b))}</option>`).join('')
+    bookOptions(sel)
   const byCampaign = new Map()
   for (const r of rows) {
     if (!byCampaign.has(r.campaign)) byCampaign.set(r.campaign, [])
@@ -760,15 +812,18 @@ function barChart(id, field, label, subId, { rows, fmt = fmtNum } = {}) {
 
 function historyDatasets(field) {
   const from = state.days ? Date.now() - state.days * DAY : 0
-  return state.data.books.map((b, i) => {
-    const pts = (state.data.histories[b.asin] || [])
+  return state.data.books.flatMap((b, i) => bookListings(b).map((l) => ({ b, i, l })))
+    .filter(({ b }) => state.chartLanguage === 'all' || bookLanguage(b) === state.chartLanguage)
+    .map(({ b, i, l }) => {
+    const pts = (state.data.histories[l.key] || [])
       .filter((s) => s[field] != null && Date.parse(s.t) >= from)
       .map((s) => ({ x: s.t, y: s[field] }))
     const dim = state.selected && state.selected !== b.asin
     const color = seriesColor(i)
     return {
-      label: b.label || latestOf(b.asin)?.title || b.asin,
+      label: `${bookOption(b)}${bookListings(b).length > 1 ? ` · ${MARKETS[l.marketplace].label}` : ''}`,
       data: pts,
+      borderDash: l.primary ? [] : [6, 4], // weitere Marktplätze desselben Buchs gestrichelt
       borderColor: dim ? color + '33' : color,
       backgroundColor: color,
       borderWidth: state.selected === b.asin ? 3 : 2,
@@ -800,6 +855,16 @@ function lineChart(id, field, { reverseLog = false } = {}) {
       },
     }),
   })
+}
+
+function renderChartLanguages() {
+  const langs = usedLanguages()
+  if (!langs.includes(state.chartLanguage)) state.chartLanguage = 'all'
+  for (const el of document.querySelectorAll('.chart-lang')) {
+    el.hidden = langs.length < 2
+    el.innerHTML = [['all', 'Alle'], ...langs.map((l) => [l, LANGUAGES[l].label])].map(([k, label]) =>
+      `<button data-lang="${k}" role="radio" aria-checked="${k === state.chartLanguage}">${label}</button>`).join('')
+  }
 }
 
 function renderCharts() {
@@ -888,7 +953,8 @@ async function importDrive({ force = false } = {}) {
   }
 }
 
-async function refreshAll(asins = state.data.books.map((b) => b.asin), { withDrive = true } = {}) {
+/** asins: Schlüssel der Produktseiten (ASIN oder ASIN@Marktplatz). */
+async function refreshAll(asins = allListings().map((l) => l.key), { withDrive = true } = {}) {
   const btn = $('#btn-refresh')
   btn.disabled = true
   const errors = []
@@ -905,7 +971,7 @@ async function refreshAll(asins = state.data.books.map((b) => b.asin), { withDri
       } catch (e) { errors.push(`${asins[i]}: ${e.message}`) }
     }
     await load()
-    const first = (errors[0]?.replace(/^[A-Z0-9]{10}: /, '') || '').replace(/([^.])$/, '$1.')
+    const first = (errors[0]?.replace(/^[A-Z0-9]{10}(@[a-z]+)?: /, '') || '').replace(/([^.])$/, '$1.')
     const amazonMsg = errors.length
       ? `⚠ ${errors.length} von ${asins.length} Abruf(en) fehlgeschlagen: ${first}` +
         (queued ? ` Der Hintergrundjob versucht es innerhalb von 15 Minuten erneut.` : '')
@@ -952,7 +1018,26 @@ $('#books-table tbody').addEventListener('click', async (e) => {
   lineChart('chart-reviews', 'reviews')
 })
 
+$('#view').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-view]')
+  if (!b) return
+  state.view = b.dataset.view
+  prefs.view = state.view; savePrefs()
+  renderTable()
+})
+for (const el of document.querySelectorAll('.chart-lang')) el.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-lang]')
+  if (!b) return
+  state.chartLanguage = b.dataset.lang
+  prefs.chartLanguage = state.chartLanguage; savePrefs()
+  renderChartLanguages()
+  lineChart('chart-bsr', 'bsr', { reverseLog: true })
+  lineChart('chart-reviews', 'reviews')
+})
+
 $('#unmapped').addEventListener('click', async (e) => {
+  const neu = e.target.closest('[data-new-book]')
+  if (neu) return openBookDialog(null, { asin: neu.dataset.newBook, marketplace: neu.dataset.market || 'de' })
   const btn = e.target.closest('[data-map]')
   if (!btn) return
   const id = btn.dataset.map
@@ -962,7 +1047,21 @@ $('#unmapped').addEventListener('click', async (e) => {
   load()
 })
 
-function openBookDialog(book) {
+/** Marktplatz-Auswahl im Dialog: Hauptmarktplatz ist bei den weiteren gesperrt. */
+function syncMarketChoice() {
+  const f = $('#form-add')
+  for (const c of f.querySelectorAll('input[name="markets"]')) {
+    c.disabled = c.value === f.marketplace.value
+    if (c.disabled) c.checked = false
+  }
+  f.language.options[0].textContent = `Automatisch (${LANGUAGES[MARKETS[marketKey(f.marketplace.value)].language].label})`
+}
+$('#form-add').marketplace.innerHTML = Object.entries(MARKETS).map(([k, m]) => `<option value="${k}">${m.label} (${m.currency})</option>`).join('')
+$('#form-add').language.innerHTML = '<option value="">Automatisch</option>' + Object.entries(LANGUAGES).map(([k, l]) => `<option value="${k}">${l.label}</option>`).join('')
+$('#add-markets').innerHTML = Object.entries(MARKETS).map(([k, m]) => `<label><input type="checkbox" name="markets" value="${k}"> ${m.label}</label>`).join('')
+$('#form-add').marketplace.addEventListener('change', syncMarketChoice)
+
+function openBookDialog(book, preset = {}) {
   const f = $('#form-add')
   f.reset()
   $('#add-error').textContent = ''
@@ -973,8 +1072,14 @@ function openBookDialog(book) {
     f.label.value = book.label || ''
     f.ids.value = (book.ids || []).filter((x) => x !== book.asin).join(', ')
     f.priceFormat.value = book.priceFormat || 'auto'
-    f.marketplace.value = book.marketplace || 'de'
+    f.marketplace.value = marketKey(book.marketplace)
+    f.language.value = LANGUAGES[book.language] ? book.language : ''
+    for (const c of f.querySelectorAll('input[name="markets"]')) c.checked = (book.markets || []).includes(c.value)
+  } else {
+    if (preset.asin) f.asin.value = preset.asin
+    f.marketplace.value = marketKey(preset.marketplace)
   }
+  syncMarketChoice()
   $('#dlg-add').showModal()
 }
 $('#btn-add').addEventListener('click', () => openBookDialog(null))
@@ -985,12 +1090,15 @@ $('#add-submit').addEventListener('click', async (e) => {
   const f = $('#form-add')
   if (!f.reportValidity()) return
   const asin = f.asin.value.trim().toUpperCase()
-  const isNew = !state.data.books.some((b) => b.asin === asin)
+  const known = new Set(allListings().map((l) => l.key))
+  const markets = [...f.querySelectorAll('input[name="markets"]:checked')].map((c) => c.value)
   try {
-    await api('books', { method: 'POST', body: JSON.stringify({ asin, label: f.label.value.trim(), ids: f.ids.value, priceFormat: f.priceFormat.value, marketplace: f.marketplace.value }) })
+    await api('books', { method: 'POST', body: JSON.stringify({ asin, label: f.label.value.trim(), ids: f.ids.value, priceFormat: f.priceFormat.value, marketplace: f.marketplace.value, markets, language: f.language.value }) })
     $('#dlg-add').close()
     await load()
-    if (isNew) refreshAll([asin], { withDrive: false })
+    // Neue Produktseiten (neues Buch oder zusätzlicher Marktplatz) gleich abrufen
+    const fresh = allListings().filter((l) => l.asin === asin && !known.has(l.key)).map((l) => l.key)
+    if (fresh.length) refreshAll(fresh, { withDrive: false })
   } catch (err) {
     $('#add-error').textContent = err.message
   }
@@ -1019,7 +1127,7 @@ async function handleFile(file) {
     const sheets = wb.SheetNames.map((name) => ({
       name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' }),
     }))
-    const ads = parseAdsWorkbook(sheets)
+    const ads = parseAdsWorkbook(sheets, { fileName: file.name })
     if (ads.rows.length) {
       const dates = ads.rows.map((r) => r.date).sort()
       const a = sumAds(ads.rows)
@@ -1088,11 +1196,11 @@ $('#btn-settings').addEventListener('click', () => {
   $('#fetch-info').textContent = fetchingText().replace(/^Amazon-Abruf: /, '')
   const fx = state.data.fx || {}
   $('#fx-info').innerHTML = fx.rates?.USD
-    ? `1 € = ${nf.format(fx.rates.USD)} $ · Quelle ${esc(fx.source || 'EZB')}${fx.date ? `, Kurs vom ${new Date(fx.date).toLocaleDateString('de-DE')}` : ''}. US-Tantiemen und US-Werbekosten werden damit in EUR umgerechnet.` +
+    ? `1 € = ${nf.format(fx.rates.USD)} $${fx.rates.GBP ? ` = ${nf.format(fx.rates.GBP)} £` : ''} · Quelle ${esc(fx.source || 'EZB')}${fx.date ? `, Kurs vom ${new Date(fx.date).toLocaleDateString('de-DE')}` : ''}. Tantiemen und Werbekosten in Fremdwährung werden damit in EUR umgerechnet.` +
       (fx.error ? `<br><span class="error">⚠ Letzter Abruf fehlgeschlagen, es gilt der gespeicherte Kurs: ${esc(fx.error)}</span>` : '')
-    : `<span class="error">⚠ Noch kein Wechselkurs verfügbar${fx.error ? `: ${esc(fx.error)}` : ''}. USD-Beträge werden bis dahin nicht in EUR mitgezählt.</span>`
+    : `<span class="error">⚠ Noch kein Wechselkurs verfügbar${fx.error ? `: ${esc(fx.error)}` : ''}. Beträge in Fremdwährung werden bis dahin nicht in EUR mitgezählt.</span>`
   renderDriveInfo()
-  $('#diag-asin').innerHTML = state.data.books.map((b) => `<option value="${b.asin}">${esc(b.label || latestOf(b.asin)?.title || b.asin)}</option>`).join('')
+  $('#diag-asin').innerHTML = state.data.books.flatMap((b) => bookListings(b).map((l) => `<option value="${l.key}">${esc(bookName(b))} · ${marketOf(l).label}</option>`)).join('')
   $('#diag-row').hidden = !state.data.books.length
   $('#diag-out').innerHTML = ''
   $('#dlg-settings').showModal()
@@ -1112,10 +1220,14 @@ function renderDriveInfo() {
     : d.sales?.needsMultiScript
       ? `<span class="muted">Hinweis: Es wird nur der zuletzt abgelegte KDP-Bericht gelesen. Für mehrere KDP-Konten Apps Script Version ${d.sales.needsMultiScript} bereitstellen (Code aus dem Repo, bestehende Bereitstellung bearbeiten → „Neue Version“).</span>`
       : ''
+  const adFiles = d.ads?.files?.length > 1
+    ? `<span class="muted">${d.ads.files.length} Werbeberichte (ohne USA): ${d.ads.files.map((f) => esc(f.name)).join(', ')}${d.ads.pending > 0 ? ` · ${d.ads.pending} noch nicht geladen` : ''}.</span>`
+    : ''
   $('#drive-info').innerHTML = [
     line(d.sales, 'KDP-Bericht', 'KDP_Dashboard*.xlsx'),
     salesFiles,
     line(d.ads, 'Werbebericht', 'Sponsored_Products*.xlsx'),
+    adFiles,
     d.adsUs?.needsScript
       ? `<strong>Werbebericht USA:</strong> <span class="muted">Apps Script Version ${d.adsUs.needsScript} nötig (Code aus dem Repo einfügen, neue Version bereitstellen).</span>`
       : line(d.adsUs, 'Werbebericht USA', 'Sponsored_Products*_US.csv'),
