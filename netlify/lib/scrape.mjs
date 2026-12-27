@@ -9,7 +9,8 @@ export const productUrl = (asin, mp) => `https://${marketplace(mp).host}/dp/${as
 
 /**
  * "12,99 €" -> 12.99, "1.234" -> 1234 (deutsche Schreibweise, Standard).
- * Mit locale 'en' (amazon.com): "$11.99" -> 11.99, "#1,234" -> 1234.
+ * Mit locale 'en' (amazon.com, amazon.co.uk): "$11.99" -> 11.99, "#1,234" -> 1234. Spanien und Frankreich nutzen die deutsche Schreibweise
+ * (Tausender in Frankreich mit Leerzeichen, die hier wegfallen).
  */
 export function parseNumber(text, locale = 'de') {
   if (text == null) return null
@@ -56,8 +57,8 @@ function parsePrice($) {
 export function formatKey(name) {
   const n = String(name || '').toLowerCase()
   if (/kindle|ebook|e-book/.test(n)) return 'ebook'
-  if (/taschenbuch|paperback|broschiert/.test(n)) return 'paperback'
-  if (/gebunden|hardcover/.test(n)) return 'hardcover'
+  if (/taschenbuch|paperback|broschiert|tapa blanda|libro de bolsillo|broch[ée]|poche/.test(n)) return 'paperback'
+  if (/gebunden|hardcover|tapa dura|reli[ée]/.test(n)) return 'hardcover'
   if (/hörbuch|audible|audio/.test(n)) return 'audio'
   return null
 }
@@ -99,7 +100,7 @@ function parseRating($) {
     $('#averageCustomerReviews .a-icon-alt').first().text(),
   ]
   for (const c of candidates) {
-    const m = c && c.match(/([\d]+[,.]?\d*)\s*(von|out of)\s*5/i)
+    const m = c && c.match(/([\d]+[,.]?\d*)\s*(von|out of|de|sur)\s*5/i)
     if (m) return num(m[1])
   }
   return null
@@ -108,11 +109,18 @@ function parseRating($) {
 function parseReviewCount($) {
   const raw = firstText($, ['#acrCustomerReviewText', '[data-hook="total-review-count"]'])
   if (!raw) return null
-  const m = raw.match(/[\d.,]+/)
+  const m = raw.match(/\d{1,3}(?:[.,\s]\d{3})+|\d+/) // „1.234“, „1,234“ oder französisch „1 234“
   return m ? num(m[0]) : null
 }
 
-function parseBsr($) {
+const RANK_HEADING = /Bestseller-Rang|Best Sellers Rank|Clasificación en los más vendidos|Classement des meilleures ventes/i
+// Deutschland/USA: Rang immer mit „Nr.“ bzw. „#“
+const RANK_MARKED = /(?:Nr\.|#)\s*([\d.,]+)\s+in\s+(.+?)(?=\s*\(|\s*(?:Nr\.|#)\s*\d|\s*Kundenrezensionen|\s*Customer Reviews|$)/gi
+// UK „12,345 in Books“, Spanien „nº12.345 en Libros“, Frankreich „12 345 en Livres“: Kennzeichen fehlt oder ist optional
+const RANK_NUM = String.raw`(?:#|n\.?\s*[º°])?\s*(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)\s+(?:in|en|dans)\s`
+const RANK_PLAIN = new RegExp(String.raw`(?:#|n\.?\s*[º°])?\s*(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s+(?:in|en|dans)\s+(.+?)(?=\s*\(|\s*${RANK_NUM}|\s*Customer Reviews|\s*Opiniones de|\s*Valoración|\s*Commentaires client|\s*Évaluation|$)`, 'gi')
+
+function parseBsr($, { rankMarker = true } = {}) {
   const blocks = [
     '#detailBulletsWrapper_feature_div',
     '#detailBullets_feature_div',
@@ -124,13 +132,13 @@ function parseBsr($) {
   let text = ''
   for (const sel of blocks) text += ' ' + $(sel).text()
   text = text.replace(/\s+/g, ' ')
-  const idx = text.search(/Bestseller-Rang|Best Sellers Rank/i)
+  const idx = text.search(RANK_HEADING)
   if (idx === -1) return { bsr: null, bsrCategory: null, subRanks: [] }
-  const section = text.slice(idx, idx + 1200)
+  // „(Siehe Top 100 in Bücher)“ entfernen, sonst sähe „100 en Libros“ ohne Kennzeichen wie ein Rang aus
+  const section = text.slice(idx, idx + 1200).replace(/\((?:Siehe|See|Ver|Voir)[^)]*\)/gi, ' ( ')
   const ranks = []
-  const re = /(?:Nr\.|#)\s*([\d.,]+)\s+in\s+(.+?)(?=\s*\(|\s*(?:Nr\.|#)\s*\d|\s*Kundenrezensionen|\s*Customer Reviews|$)/gi
-  let m
-  while ((m = re.exec(section)) && ranks.length < 6) {
+  for (const m of section.matchAll(rankMarker ? RANK_MARKED : RANK_PLAIN)) {
+    if (ranks.length >= 6) break
     const rank = num(m[1])
     const category = m[2].trim().replace(/[\s:.]+$/, '')
     if (rank != null && category) ranks.push({ rank, category })
@@ -168,7 +176,7 @@ export function parseProduct(html, { marketplace: mpKey } = {}) {
     currency: mp.currency,
     rating: parseRating($),
     reviews: parseReviewCount($),
-    ...parseBsr($),
+    ...parseBsr($, mp),
   }
 }
 

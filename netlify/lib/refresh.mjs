@@ -1,3 +1,4 @@
+import { bookListings } from '../../public/markets.js'
 import { scrapeProduct } from './scrape.mjs'
 import { appendHistory, getBooks, getStatus, saveBooks, saveStatus } from './store.mjs'
 
@@ -17,21 +18,24 @@ export function nextDueAt(entry, intervalMs = refreshIntervalMs()) {
   return (Date.parse(entry.lastAttempt || 0) || 0) + backoff
 }
 
-/** Aktualisiert ein einzelnes Buch und speichert Snapshot bzw. Fehler. */
-export async function refreshBook(asin, { deadline, queueOnFailure = false } = {}) {
+/**
+ * Aktualisiert eine Produktseite (Schlüssel: ASIN für den Hauptmarktplatz, „ASIN@uk“ für weitere) und speichert Snapshot bzw. Fehler.
+ */
+export async function refreshBook(key, { deadline, queueOnFailure = false } = {}) {
+  const [asin, extra] = key.split('@')
   const status = await getStatus()
-  const entry = { ...(status[asin] || {}), lastAttempt: new Date().toISOString() }
+  const entry = { ...(status[key] || {}), lastAttempt: new Date().toISOString() }
   try {
-    const mp = (await getBooks()).find((b) => b.asin === asin)?.marketplace
+    const mp = extra || (await getBooks()).find((b) => b.asin === asin)?.marketplace
     const { method, ...data } = await scrapeProduct(asin, { marketplace: mp, deadline })
     const snapshot = { t: entry.lastAttempt, ...data }
-    await appendHistory(asin, snapshot)
+    await appendHistory(key, snapshot)
     Object.assign(entry, { lastSuccess: entry.lastAttempt, lastError: null, failCount: 0, queued: false, method, latest: snapshot })
     const books = await getBooks()
     const book = books.find((b) => b.asin === asin)
     if (book) {
       let changed = false
-      if (data.title && book.title !== data.title) { book.title = data.title; changed = true }
+      if (!extra && data.title && book.title !== data.title) { book.title = data.title; changed = true }
       // ASINs der anderen Ausgaben (Kindle, Taschenbuch, …) übernehmen, damit deren Verkäufe diesem Buch zugeordnet werden
       for (const f of data.formats || []) {
         if (f.asin && !(book.ids || []).includes(f.asin)) { book.ids = [...(book.ids || [book.asin]), f.asin]; changed = true }
@@ -47,27 +51,28 @@ export async function refreshBook(asin, { deadline, queueOnFailure = false } = {
   }
   // Status neu laden, damit parallele Läufe sich nicht überschreiben
   const fresh = await getStatus()
-  fresh[asin] = entry
+  fresh[key] = entry
   await saveStatus(fresh)
   return entry
 }
 
 /**
- * Aktualisiert fällige Bücher (älteste zuerst). Neue Abrufe starten nur innerhalb von `startWindowMs`,
+ * Aktualisiert fällige Produktseiten aller Bücher und Marktplätze (älteste zuerst). Neue Abrufe starten nur innerhalb von `startWindowMs`,
  * jeder Abruf muss bis `hardDeadline` fertig sein (Scheduled Functions dürfen max. 30 s laufen).
  */
 export async function refreshDue({ startWindowMs = 8000, hardDeadline = Date.now() + 26000 } = {}) {
   const started = Date.now()
   const [books, status] = await Promise.all([getBooks(), getStatus()])
   const due = books
-    .map((b) => ({ asin: b.asin, at: nextDueAt(status[b.asin]) }))
+    .flatMap(bookListings)
+    .map(({ key }) => ({ key, at: nextDueAt(status[key]) }))
     .filter((b) => b.at <= started)
     .sort((a, b) => a.at - b.at)
   const results = {}
-  for (const [i, { asin }] of due.entries()) {
+  for (const [i, { key }] of due.entries()) {
     if (Date.now() - started > startWindowMs || hardDeadline - Date.now() < 6000) break
     if (i > 0) await sleep(1000 + Math.random() * 2000)
-    results[asin] = await refreshBook(asin, { deadline: hardDeadline })
+    results[key] = await refreshBook(key, { deadline: hardDeadline })
   }
   return { results, due: due.length }
 }

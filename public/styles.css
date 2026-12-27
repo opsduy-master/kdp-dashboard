@@ -193,3 +193,34 @@ table.diag { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tl-bar { height: 6px; border-radius: 3px; background: var(--grid); overflow: hidden; }
 .tl-bar i { display: block; height: 100%; background: var(--s1); }
 #tl-table { min-width: 700px; }
+
+/* Ansicht nach Sprache / Gesamtübersicht */
+.head-note { flex-basis: 100%; }
+#books-table.grouped .col-lang { display: none; }
+#books-table .group-row, #books-table .total-row { cursor: default; background: var(--surface-2); }
+#books-table .group-row th, #books-table .total-row th { text-transform: none; letter-spacing: 0; color: var(--text); font-size: 15px; white-space: nowrap; }
+#books-table .group-row td, #books-table .total-row td { font-weight: 600; }
+#books-table .group-row td .small, #books-table .total-row td .small { font-weight: 400; }
+#books-table .total-row > * { border-top: 2px solid var(--axis); border-bottom: 0; }
+#books-table td.num .good, #books-table td.num .bad { white-space: nowrap; }
+#books-table .listing-row td { padding-top: 6px; padding-bottom: 6px; font-size: 14px; }
+.listing-cell { padding-left: 46px; white-space: nowrap; font-size: 13px; }
+
+.checks { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.checks legend { padding: 0; margin-bottom: 6px; }
+.checks > div { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.dlg .checks label { flex-direction: row; align-items: center; }
+.checks input { width: auto; }
+.checks label:has(:disabled) { opacity: 0.45; }
+
+/* Buchname bleibt beim seitlichen Scrollen stehen */
+#books-table tr > :first-child { position: sticky; left: -16px; z-index: 1; background: var(--surface); }
+#books-table tbody tr:hover > :first-child, #books-table tr.selected > :first-child,
+#books-table .group-row > :first-child, #books-table .total-row > :first-child { background: var(--surface-2); }
+#books-table tr.selected > :first-child { box-shadow: inset 3px 0 0 var(--accent); }
+@media (max-width: 600px) {
+  #books-table .book-cell { min-width: 0; width: 130px; }
+  #books-table .book-cell img, #books-table .book-cell .ph { display: none; }
+  #books-table .listing-cell { padding-left: 0; white-space: normal; width: 130px; }
+  #books-table .group-row th, #books-table .total-row th { white-space: normal; }
+}

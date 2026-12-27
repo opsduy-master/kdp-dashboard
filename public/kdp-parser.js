@@ -1,6 +1,8 @@
 // Wertet KDP-Berichte (XLSX/CSV) aus. Erwartet pro Tabellenblatt ein Array von Zeilen (Arrays),
 // so wie SheetJS es mit sheet_to_json(ws, { header: 1 }) liefert. Erkennt englische und deutsche Spaltennamen.
 
+import { countryFromFileName } from './markets.js'
+
 const norm = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
 
 // Reihenfolge = Priorität (Strings = Teilwort, RegExp für ganze Wörter, z. B. damit "Dateigröße" kein Datum ist).
@@ -59,7 +61,7 @@ const pad = (n) => String(n).padStart(2, '0')
 const MARKET_CURRENCY = [
   [/amazon\.com\.au$/, 'AUD'], [/amazon\.com\.br$/, 'BRL'], [/amazon\.com\.mx$/, 'MXN'], [/amazon\.com$/, 'USD'],
   [/amazon\.co\.uk$/, 'GBP'], [/amazon\.ca$/, 'CAD'], [/amazon\.co\.jp$/, 'JPY'], [/amazon\.in$/, 'INR'],
-  [/amazon\.pl$/, 'PLN'], [/amazon\.se$/, 'SEK'], [/amazon\.(de|fr|it|es|nl|ie|be)$/, 'EUR'],
+  [/amazon\.pl$/, 'PLN'], [/amazon\.se$/, 'SEK'], [/amazon\.(de|fr|it|es|nl|ie|be|com\.be)$/, 'EUR'],
 ]
 export function currencyForMarketplace(mp) {
   const m = norm(mp).replace(/^www\./, '')
@@ -199,7 +201,8 @@ function normMatchType(v) {
 export const adsKey = (r) => [r.date, r.campaign, r.targeting, r.matchType].join('|')
 
 /** Erkennt einen Sponsored-Products-Bericht und liefert Zeilen pro Tag/Kampagne/Ausrichtung. */
-export function parseAdsWorkbook(sheets) {
+export function parseAdsWorkbook(sheets, { fileName = '' } = {}) {
+  const fileCountry = countryFromFileName(fileName)
   const agg = new Map()
   const sheetsUsed = []
   for (const sheet of sheets) {
@@ -220,8 +223,8 @@ export function parseAdsWorkbook(sheets) {
       let campaign = String(get(r, 'campaign') ?? '').trim()
       if (!date || !campaign) continue
       // Kampagnen aus anderen Ländern (z. B. US-Konsole) kennzeichnen, damit sie sich nie mit gleichnamigen DE-Kampagnen mischen
-      const country = String(get(r, 'country') ?? '').trim().toUpperCase()
-      if (/^[A-Z]{2}$/.test(country) && country !== 'DE') campaign = `${campaign} [${country}]`
+      const country = (String(get(r, 'country') ?? '').trim() || fileCountry).toUpperCase()
+      if (/^[A-Z]{2}$/.test(country) && country !== 'DE') campaign = `${campaign} [${country === 'GB' ? 'UK' : country}]`
       const row = {
         date,
         campaign,

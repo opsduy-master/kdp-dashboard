@@ -56,13 +56,18 @@
     <section class="card">
       <div class="card-head">
         <h2>Meine Bücher</h2>
-        <span class="muted small">BSR &amp; Bewertungen vom jeweiligen Marktplatz (amazon.de / amazon.com) · Verkäufe aus KDP-Report · Tantiemen in EUR</span>
+        <div class="segmented" id="view" role="radiogroup" aria-label="Ansicht der Bücher">
+          <button data-view="language" role="radio">Nach Sprache</button>
+          <button data-view="all" role="radio">Gesamtübersicht</button>
+        </div>
+        <span class="muted small head-note">BSR &amp; Bewertungen vom jeweiligen Marktplatz · Verkäufe aus KDP-Report · Tantiemen in EUR</span>
       </div>
       <div class="table-wrap">
         <table class="books" id="books-table">
           <thead>
             <tr>
               <th data-sort="title">Buch</th>
+              <th data-sort="language" class="col-lang">Sprache</th>
               <th data-sort="price" class="num">Preis</th>
               <th data-sort="rating" class="num">Bewertung</th>
               <th data-sort="reviews" class="num">Rezensionen</th>
@@ -169,12 +174,14 @@
       <div class="card-head">
         <h2>BSR-Verlauf</h2>
         <span class="muted small">Logarithmische Skala, oben = besser. Klick auf eine Buchzeile hebt sie hervor.</span>
+        <div class="segmented chart-lang" role="radiogroup" aria-label="Sprache im Diagramm"></div>
       </div>
       <div class="chart tall"><canvas id="chart-bsr"></canvas></div>
     </section>
 
     <section class="card">
-      <div class="card-head"><h2>Rezensionen über Zeit</h2></div>
+      <div class="card-head"><h2>Rezensionen über Zeit</h2>
+        <div class="segmented chart-lang" role="radiogroup" aria-label="Sprache im Diagramm"></div></div>
       <div class="chart"><canvas id="chart-reviews"></canvas></div>
     </section>
 
@@ -187,12 +194,17 @@
   <dialog id="dlg-add">
     <form method="dialog" id="form-add" class="dlg">
       <h2 id="add-title">Buch hinzufügen</h2>
-      <label>Marktplatz
-        <select name="marketplace">
-          <option value="de">amazon.de (EUR)</option>
-          <option value="com">amazon.com (USD)</option>
-        </select>
+      <label>Hauptmarktplatz
+        <select name="marketplace"></select>
         <span class="muted small">Von hier werden Preis, Bewertungen und BSR gelesen. Verkäufe aus dem KDP-Report werden über die ASIN zugeordnet.</span>
+      </label>
+      <fieldset class="checks">
+        <legend>Weitere Marktplätze mit derselben ASIN (optional)</legend>
+        <div id="add-markets"></div>
+        <span class="muted small">Zeigt BSR, Preis und Bewertungen zusätzlich von dort, z. B. die englische Ausgabe auf amazon.com und amazon.co.uk. Jeder Marktplatz ist ein eigener Amazon-Abruf.</span>
+      </fieldset>
+      <label>Sprache
+        <select name="language"></select>
       </label>
       <label>ASIN der Produktseite
         <input name="asin" required pattern="[A-Za-z0-9]{10}" placeholder="z. B. B0ABC12345" autocomplete="off">
@@ -228,7 +240,7 @@
         <li>In KDP: <strong>Berichte → Tantiemen</strong> (oder „Bestellungen“) öffnen.</li>
         <li>Zeitraum wählen und <strong>„Bericht herunterladen“</strong> (XLSX).</li>
         <li>Datei hier auswählen. Bereits importierte Tage werden überschrieben, also nicht doppelt gezählt.</li>
-        <li>Auch Amazon-Ads-Berichte (<strong>Sponsored Products</strong>, z. B. Targeting- oder Keyword-Bericht als XLSX) werden erkannt, auch aus der US-Konsole (USD).</li>
+        <li>Auch Amazon-Ads-Berichte (<strong>Sponsored Products</strong>, z. B. Targeting- oder Keyword-Bericht als XLSX) werden erkannt, auch aus anderen Ländern (USA, UK, Spanien, Frankreich).</li>
       </ol>
       <label class="drop" id="drop">
         <input type="file" id="file" accept=".xlsx,.xls,.csv">
