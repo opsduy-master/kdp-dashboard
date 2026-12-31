@@ -85,6 +85,9 @@ a { color: var(--accent); }
 .nowrap { white-space: nowrap; }
 
 .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.kdp-link { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-left: auto; }
+.kdp-link .btn { text-decoration: none; }
+.kdp-link .warn-text { color: var(--warn-ink); background: var(--warn-bg); padding: 4px 8px; border-radius: 6px; }
 .segmented { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 3px; }
 .segmented button {
   font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--text-2);

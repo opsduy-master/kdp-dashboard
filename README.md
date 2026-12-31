@@ -113,6 +113,12 @@ in der TACoS-Kachel an. Ein erneuter Import des Zeitraums ersetzt die Schätzung
   Dashboard ab Apps Script **Version 7** alle Berichte der letzten 7 Tage (erst die Liste, dann jede Datei einzeln) und führt sie zusammen. Mit älteren Versionen wird nur die
   zuletzt abgelegte Datei gelesen, der andere Bericht fehlt dann.
 
+## Link zum Amazon-Tantiemen-Dashboard
+
+**Amazon Tantiemen ↗** (neben den Filtern) öffnet das Dashboard von KDP Reports in einem neuen Tab, die Anmeldung läuft dort bei Amazon.
+Daneben steht, von wann der letzte KDP-Bericht aus Google Drive ist und bis zu welchem Tag Verkäufe vorliegen. Ist der Bericht älter als
+2 Tage oder gab es beim Import einen Fehler, wird die Zeile farbig hervorgehoben.
+
 ## Wenn Amazon blockiert (HTTP 503 / Captcha)
 
 Die Daten werden von den öffentlichen Produktseiten gelesen. Amazon weist Anfragen aus Rechenzentren (also auch von Netlify/AWS)
