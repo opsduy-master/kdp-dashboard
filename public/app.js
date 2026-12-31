@@ -284,6 +284,7 @@ function render() {
   document.querySelectorAll('#range button').forEach((b) =>
     b.setAttribute('aria-checked', String(Number(b.dataset.days) === state.days)))
   renderMarketplaces()
+  renderKdpStatus()
   renderKpis()
   renderTable()
   renderUnmapped()
@@ -297,6 +298,24 @@ function render() {
     ? ` Verkäufe und Werbung: automatisch aus Google Drive${d.sales?.importedAt ? ` (KDP-Bericht ${rel(d.sales.importedAt)} importiert)` : ''}.`
     : ' Verkäufe und Werbung stammen aus deinen hochgeladenen Berichten.')
   $('#books-table').hidden = books.length === 0
+}
+
+/** Stand des letzten KDP-Berichts neben dem Link zum Amazon-Tantiemen-Dashboard; Warnung, wenn seit über 2 Tagen kein neuer kam. */
+function renderKdpStatus() {
+  const d = state.data.drive || {}
+  const s = (d.configured && d.sales) || {}
+  const lastSale = state.data.sales.reduce((m, r) => (r.date > m ? r.date : m), '')
+  const sales = lastSale ? `Verkäufe bis ${lastSale.slice(8, 10)}.${lastSale.slice(5, 7)}.` : ''
+  const old = s.modifiedTime && Date.now() - Date.parse(s.modifiedTime) > 2 * DAY
+  const when = s.modifiedTime && new Date(s.modifiedTime).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+  const parts = [
+    when ? `Letzter KDP-Bericht: ${when} (${rel(s.modifiedTime)})` : d.configured ? 'Noch kein KDP-Bericht importiert' : '',
+    sales,
+    s.error ? '⚠ Import mit Fehler, siehe ⚙' : s.pending ? 'Import läuft noch' : old ? '⚠ neuer Bericht fehlt' : '',
+  ].filter(Boolean)
+  const el = $('#kdp-status')
+  el.textContent = parts.join(' · ')
+  el.classList.toggle('warn-text', Boolean(s.error || old))
 }
 
 function renderMarketplaces() {
